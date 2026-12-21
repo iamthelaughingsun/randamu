@@ -5,10 +5,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"randomu/internal/domain"
+	"randamu/internal/domain"
 )
 
-// CreateClientKey stores a hashed randomu API key.
+// CreateClientKey stores a hashed randamu API key.
 func (s *Store) CreateClientKey(ctx context.Context, userID uuid.UUID, name string, keyHash []byte, prefix string) (domain.ClientKey, error) {
 	k := domain.ClientKey{ID: uuid.New(), UserID: userID, Name: name, Prefix: prefix}
 	err := s.pool.QueryRow(ctx,

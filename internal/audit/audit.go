@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"randomu/internal/domain"
+	"randamu/internal/domain"
 )
 
 const (

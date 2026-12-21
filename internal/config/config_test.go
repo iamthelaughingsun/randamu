@@ -11,11 +11,11 @@ import (
 )
 
 var allEnv = []string{
-	"RANDOMU_ADDR", "RANDOMU_DATABASE_URL", "RANDOMU_ADMIN_TOKEN",
-	"RANDOMU_ENCRYPTION_KEY", "RANDOMU_UPSTREAM_BASE", "RANDOMU_LOG_LEVEL",
-	"RANDOMU_MAX_ATTEMPTS", "RANDOMU_MAX_BODY_BYTES", "RANDOMU_SPOOL_MEMORY_BYTES",
-	"RANDOMU_KEY_COOLDOWN", "RANDOMU_KEY_SHORT_COOLDOWN", "RANDOMU_UPSTREAM_TIMEOUT",
-	"RANDOMU_SHUTDOWN_TIMEOUT", "RANDOMU_RATE_LIMIT_RPM", "RANDOMU_AUDIT_BUFFER",
+	"RANDAMU_ADDR", "RANDAMU_DATABASE_URL", "RANDAMU_ADMIN_TOKEN",
+	"RANDAMU_ENCRYPTION_KEY", "RANDAMU_UPSTREAM_BASE", "RANDAMU_LOG_LEVEL",
+	"RANDAMU_MAX_ATTEMPTS", "RANDAMU_MAX_BODY_BYTES", "RANDAMU_SPOOL_MEMORY_BYTES",
+	"RANDAMU_KEY_COOLDOWN", "RANDAMU_KEY_SHORT_COOLDOWN", "RANDAMU_UPSTREAM_TIMEOUT",
+	"RANDAMU_SHUTDOWN_TIMEOUT", "RANDAMU_RATE_LIMIT_RPM", "RANDAMU_AUDIT_BUFFER",
 }
 
 func clearEnv(t *testing.T) {
@@ -50,12 +50,12 @@ func TestDefaults(t *testing.T) {
 
 func TestParsesValues(t *testing.T) {
 	clearEnv(t)
-	t.Setenv("RANDOMU_MAX_BODY_BYTES", "64MiB")
-	t.Setenv("RANDOMU_SPOOL_MEMORY_BYTES", "1MiB")
-	t.Setenv("RANDOMU_KEY_COOLDOWN", "90s")
-	t.Setenv("RANDOMU_LOG_LEVEL", "debug")
-	t.Setenv("RANDOMU_MAX_ATTEMPTS", "5")
-	t.Setenv("RANDOMU_RATE_LIMIT_RPM", "120")
+	t.Setenv("RANDAMU_MAX_BODY_BYTES", "64MiB")
+	t.Setenv("RANDAMU_SPOOL_MEMORY_BYTES", "1MiB")
+	t.Setenv("RANDAMU_KEY_COOLDOWN", "90s")
+	t.Setenv("RANDAMU_LOG_LEVEL", "debug")
+	t.Setenv("RANDAMU_MAX_ATTEMPTS", "5")
+	t.Setenv("RANDAMU_RATE_LIMIT_RPM", "120")
 
 	cfg, err := Load()
 	if err != nil {
@@ -84,7 +84,7 @@ func TestEncryptionKeyFormats(t *testing.T) {
 	}
 	for _, in := range inputs {
 		clearEnv(t)
-		t.Setenv("RANDOMU_ENCRYPTION_KEY", in)
+		t.Setenv("RANDAMU_ENCRYPTION_KEY", in)
 		cfg, err := Load()
 		if err != nil {
 			t.Fatalf("Load(%q): %v", in, err)
@@ -97,11 +97,11 @@ func TestEncryptionKeyFormats(t *testing.T) {
 
 func TestInvalidValues(t *testing.T) {
 	cases := map[string]string{
-		"RANDOMU_MAX_ATTEMPTS":   "many",
-		"RANDOMU_MAX_BODY_BYTES": "12XB",
-		"RANDOMU_KEY_COOLDOWN":   "soon",
-		"RANDOMU_LOG_LEVEL":      "loud",
-		"RANDOMU_ENCRYPTION_KEY": "not-a-key",
+		"RANDAMU_MAX_ATTEMPTS":   "many",
+		"RANDAMU_MAX_BODY_BYTES": "12XB",
+		"RANDAMU_KEY_COOLDOWN":   "soon",
+		"RANDAMU_LOG_LEVEL":      "loud",
+		"RANDAMU_ENCRYPTION_KEY": "not-a-key",
 	}
 	for name, value := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -116,8 +116,8 @@ func TestInvalidValues(t *testing.T) {
 
 func TestSpoolMemoryCappedByMaxBody(t *testing.T) {
 	clearEnv(t)
-	t.Setenv("RANDOMU_MAX_BODY_BYTES", "1MiB")
-	t.Setenv("RANDOMU_SPOOL_MEMORY_BYTES", "100MiB")
+	t.Setenv("RANDAMU_MAX_BODY_BYTES", "1MiB")
+	t.Setenv("RANDAMU_SPOOL_MEMORY_BYTES", "100MiB")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
@@ -129,9 +129,9 @@ func TestSpoolMemoryCappedByMaxBody(t *testing.T) {
 
 func TestValidate(t *testing.T) {
 	clearEnv(t)
-	t.Setenv("RANDOMU_DATABASE_URL", "postgres://localhost/randomu")
-	t.Setenv("RANDOMU_ADMIN_TOKEN", "token")
-	t.Setenv("RANDOMU_ENCRYPTION_KEY", strings.Repeat("00", 32))
+	t.Setenv("RANDAMU_DATABASE_URL", "postgres://localhost/randamu")
+	t.Setenv("RANDAMU_ADMIN_TOKEN", "token")
+	t.Setenv("RANDAMU_ENCRYPTION_KEY", strings.Repeat("00", 32))
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)

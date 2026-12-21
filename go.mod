@@ -1,4 +1,4 @@
-module randomu
+module randamu
 
 go 1.26.8
 

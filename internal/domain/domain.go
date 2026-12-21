@@ -1,4 +1,4 @@
-// Package domain contains the shared data types of the randomu gateway.
+// Package domain contains the shared data types of the randamu gateway.
 // Every other package may depend on it, so it must stay dependency-free.
 package domain
 
@@ -17,7 +17,7 @@ type User struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// ClientKey is an API key issued by randomu to a user. Only its hash is
+// ClientKey is an API key issued by randamu to a user. Only its hash is
 // stored; the plaintext value is shown exactly once at creation time.
 type ClientKey struct {
 	ID        uuid.UUID  `json:"id"`

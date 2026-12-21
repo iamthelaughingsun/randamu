@@ -19,10 +19,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"randomu/internal/authkey"
-	"randomu/internal/domain"
-	"randomu/internal/httpapi"
-	"randomu/internal/pool"
+	"randamu/internal/authkey"
+	"randamu/internal/domain"
+	"randamu/internal/httpapi"
+	"randamu/internal/pool"
 )
 
 const (
@@ -141,7 +141,7 @@ const (
 	keySourceQuery
 )
 
-// extractClientKey pulls the randomu key from the same places Gemini accepts
+// extractClientKey pulls the randamu key from the same places Gemini accepts
 // its own key.
 func extractClientKey(r *http.Request) (string, keySource) {
 	if v := strings.TrimSpace(r.Header.Get("x-goog-api-key")); v != "" {

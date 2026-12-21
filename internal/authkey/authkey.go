@@ -1,4 +1,4 @@
-// Package authkey generates and hashes the client API keys issued by randomu.
+// Package authkey generates and hashes the client API keys issued by randamu.
 package authkey
 
 import (
@@ -8,8 +8,8 @@ import (
 	"fmt"
 )
 
-// Prefix identifies randomu-issued keys.
-const Prefix = "rmu_"
+// Prefix identifies randamu-issued keys.
+const Prefix = "rnd_"
 
 // Generate returns a new random API key, its SHA-256 hash and a short prefix
 // suitable for display in listings.

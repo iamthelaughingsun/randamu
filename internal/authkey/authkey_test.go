@@ -33,10 +33,10 @@ func TestGenerate(t *testing.T) {
 }
 
 func TestHashIsStable(t *testing.T) {
-	if !bytes.Equal(Hash("rmu_abc"), Hash("rmu_abc")) {
+	if !bytes.Equal(Hash("rnd_abc"), Hash("rnd_abc")) {
 		t.Fatal("Hash is not deterministic")
 	}
-	if bytes.Equal(Hash("rmu_abc"), Hash("rmu_abd")) {
+	if bytes.Equal(Hash("rnd_abc"), Hash("rnd_abd")) {
 		t.Fatal("different keys hash to the same value")
 	}
 }

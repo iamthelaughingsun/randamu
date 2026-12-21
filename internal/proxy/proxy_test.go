@@ -20,12 +20,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"randomu/internal/authkey"
-	"randomu/internal/domain"
-	"randomu/internal/pool"
+	"randamu/internal/authkey"
+	"randamu/internal/domain"
+	"randamu/internal/pool"
 )
 
-const testClientKey = "rmu_test_client_key"
+const testClientKey = "rnd_test_client_key"
 
 type fakeAuth struct {
 	identities map[string]domain.ClientIdentity
@@ -394,7 +394,7 @@ func TestProxyMissingKey(t *testing.T) {
 func TestProxyInvalidKey(t *testing.T) {
 	env := newTestEnv(t, http.NotFoundHandler(), &fakeKeys{})
 	resp := doRequest(t, http.MethodGet, env.proxyURL+"/v1beta/models", "",
-		map[string]string{"x-goog-api-key": "rmu_wrong"})
+		map[string]string{"x-goog-api-key": "rnd_wrong"})
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
@@ -644,7 +644,7 @@ func wsHandshake(t *testing.T, proxyURL, path string) (net.Conn, *bufio.Reader, 
 	t.Cleanup(func() { conn.Close() })
 
 	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\n", path)
-	fmt.Fprintf(conn, "Host: randomu.local\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n")
+	fmt.Fprintf(conn, "Host: randamu.local\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n")
 	fmt.Fprintf(conn, "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
 
 	reader := bufio.NewReader(conn)

@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"randomu/internal/domain"
+	"randamu/internal/domain"
 )
 
 const geminiKeyColumns = `id, owner_user_id, label, key_fingerprint, status,

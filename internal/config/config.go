@@ -1,4 +1,4 @@
-// Package config loads randomu settings from the environment.
+// Package config loads randamu settings from the environment.
 package config
 
 import (
@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"randomu/internal/secrets"
+	"randamu/internal/secrets"
 )
 
 // Config is the complete runtime configuration.
@@ -38,10 +38,10 @@ type Config struct {
 // error; missing required values are reported by Validate.
 func Load() (Config, error) {
 	cfg := Config{
-		Addr:             env("RANDOMU_ADDR", ":8080"),
-		DatabaseURL:      os.Getenv("RANDOMU_DATABASE_URL"),
-		AdminToken:       os.Getenv("RANDOMU_ADMIN_TOKEN"),
-		UpstreamBase:     env("RANDOMU_UPSTREAM_BASE", "https://generativelanguage.googleapis.com"),
+		Addr:             env("RANDAMU_ADDR", ":8080"),
+		DatabaseURL:      os.Getenv("RANDAMU_DATABASE_URL"),
+		AdminToken:       os.Getenv("RANDAMU_ADMIN_TOKEN"),
+		UpstreamBase:     env("RANDAMU_UPSTREAM_BASE", "https://generativelanguage.googleapis.com"),
 		MaxAttempts:      3,
 		MaxBodyBytes:     512 << 20, // 512 MiB
 		SpoolMemory:      8 << 20,   // 8 MiB
@@ -53,7 +53,7 @@ func Load() (Config, error) {
 		AuditBuffer:      4096,
 	}
 
-	rawKey := os.Getenv("RANDOMU_ENCRYPTION_KEY")
+	rawKey := os.Getenv("RANDAMU_ENCRYPTION_KEY")
 	if rawKey != "" {
 		key, err := parseKey(rawKey)
 		if err != nil {
@@ -62,38 +62,38 @@ func Load() (Config, error) {
 		cfg.EncryptionKey = key
 	}
 
-	level, err := parseLevel(env("RANDOMU_LOG_LEVEL", "info"))
+	level, err := parseLevel(env("RANDAMU_LOG_LEVEL", "info"))
 	if err != nil {
 		return Config{}, err
 	}
 	cfg.LogLevel = level
 
 	var errs []error
-	if cfg.MaxAttempts, err = envInt("RANDOMU_MAX_ATTEMPTS", cfg.MaxAttempts); err != nil {
+	if cfg.MaxAttempts, err = envInt("RANDAMU_MAX_ATTEMPTS", cfg.MaxAttempts); err != nil {
 		errs = append(errs, err)
 	}
-	if cfg.MaxBodyBytes, err = envBytes("RANDOMU_MAX_BODY_BYTES", cfg.MaxBodyBytes); err != nil {
+	if cfg.MaxBodyBytes, err = envBytes("RANDAMU_MAX_BODY_BYTES", cfg.MaxBodyBytes); err != nil {
 		errs = append(errs, err)
 	}
-	if cfg.SpoolMemory, err = envBytes("RANDOMU_SPOOL_MEMORY_BYTES", cfg.SpoolMemory); err != nil {
+	if cfg.SpoolMemory, err = envBytes("RANDAMU_SPOOL_MEMORY_BYTES", cfg.SpoolMemory); err != nil {
 		errs = append(errs, err)
 	}
-	if cfg.KeyCooldown, err = envDuration("RANDOMU_KEY_COOLDOWN", cfg.KeyCooldown); err != nil {
+	if cfg.KeyCooldown, err = envDuration("RANDAMU_KEY_COOLDOWN", cfg.KeyCooldown); err != nil {
 		errs = append(errs, err)
 	}
-	if cfg.KeyShortCooldown, err = envDuration("RANDOMU_KEY_SHORT_COOLDOWN", cfg.KeyShortCooldown); err != nil {
+	if cfg.KeyShortCooldown, err = envDuration("RANDAMU_KEY_SHORT_COOLDOWN", cfg.KeyShortCooldown); err != nil {
 		errs = append(errs, err)
 	}
-	if cfg.UpstreamTimeout, err = envDuration("RANDOMU_UPSTREAM_TIMEOUT", cfg.UpstreamTimeout); err != nil {
+	if cfg.UpstreamTimeout, err = envDuration("RANDAMU_UPSTREAM_TIMEOUT", cfg.UpstreamTimeout); err != nil {
 		errs = append(errs, err)
 	}
-	if cfg.ShutdownTimeout, err = envDuration("RANDOMU_SHUTDOWN_TIMEOUT", cfg.ShutdownTimeout); err != nil {
+	if cfg.ShutdownTimeout, err = envDuration("RANDAMU_SHUTDOWN_TIMEOUT", cfg.ShutdownTimeout); err != nil {
 		errs = append(errs, err)
 	}
-	if cfg.RateLimitRPM, err = envInt("RANDOMU_RATE_LIMIT_RPM", cfg.RateLimitRPM); err != nil {
+	if cfg.RateLimitRPM, err = envInt("RANDAMU_RATE_LIMIT_RPM", cfg.RateLimitRPM); err != nil {
 		errs = append(errs, err)
 	}
-	if cfg.AuditBuffer, err = envInt("RANDOMU_AUDIT_BUFFER", cfg.AuditBuffer); err != nil {
+	if cfg.AuditBuffer, err = envInt("RANDAMU_AUDIT_BUFFER", cfg.AuditBuffer); err != nil {
 		errs = append(errs, err)
 	}
 
@@ -101,7 +101,7 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.MaxAttempts < 1 {
-		return Config{}, errors.New("RANDOMU_MAX_ATTEMPTS must be >= 1")
+		return Config{}, errors.New("RANDAMU_MAX_ATTEMPTS must be >= 1")
 	}
 	if cfg.SpoolMemory > cfg.MaxBodyBytes {
 		cfg.SpoolMemory = cfg.MaxBodyBytes
@@ -113,16 +113,16 @@ func Load() (Config, error) {
 func (c Config) Validate() error {
 	var errs []error
 	if c.DatabaseURL == "" {
-		errs = append(errs, errors.New("RANDOMU_DATABASE_URL is required"))
+		errs = append(errs, errors.New("RANDAMU_DATABASE_URL is required"))
 	}
 	if c.AdminToken == "" {
-		errs = append(errs, errors.New("RANDOMU_ADMIN_TOKEN is required"))
+		errs = append(errs, errors.New("RANDAMU_ADMIN_TOKEN is required"))
 	}
 	if len(c.EncryptionKey) != secrets.KeySize {
-		errs = append(errs, fmt.Errorf("RANDOMU_ENCRYPTION_KEY is required and must decode to %d bytes", secrets.KeySize))
+		errs = append(errs, fmt.Errorf("RANDAMU_ENCRYPTION_KEY is required and must decode to %d bytes", secrets.KeySize))
 	}
 	if c.UpstreamBase == "" {
-		errs = append(errs, errors.New("RANDOMU_UPSTREAM_BASE must not be empty"))
+		errs = append(errs, errors.New("RANDAMU_UPSTREAM_BASE must not be empty"))
 	}
 	return errors.Join(errs...)
 }
@@ -218,5 +218,5 @@ func parseKey(raw string) ([]byte, error) {
 			return decoded, nil
 		}
 	}
-	return nil, fmt.Errorf("RANDOMU_ENCRYPTION_KEY must be %d bytes encoded as hex or base64", secrets.KeySize)
+	return nil, fmt.Errorf("RANDAMU_ENCRYPTION_KEY must be %d bytes encoded as hex or base64", secrets.KeySize)
 }

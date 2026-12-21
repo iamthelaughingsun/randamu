@@ -58,7 +58,7 @@ func Spool(r io.Reader, memLimit, max int64) (*SpooledBody, error) {
 				mem.Write(buf[:n])
 			} else {
 				if file == nil {
-					f, ferr := os.CreateTemp("", "randomu-body-*")
+					f, ferr := os.CreateTemp("", "randamu-body-*")
 					if ferr != nil {
 						return nil, ferr
 					}

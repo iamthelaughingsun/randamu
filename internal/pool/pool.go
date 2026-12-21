@@ -12,9 +12,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"randomu/internal/domain"
-	"randomu/internal/secrets"
-	"randomu/internal/store"
+	"randamu/internal/domain"
+	"randamu/internal/secrets"
+	"randamu/internal/store"
 )
 
 // ErrNoKeys means no healthy upstream key is currently available.

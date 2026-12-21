@@ -23,14 +23,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"randomu/internal/admin"
-	"randomu/internal/audit"
-	"randomu/internal/db"
-	"randomu/internal/domain"
-	"randomu/internal/pool"
-	"randomu/internal/proxy"
-	"randomu/internal/secrets"
-	"randomu/internal/store"
+	"randamu/internal/admin"
+	"randamu/internal/audit"
+	"randamu/internal/db"
+	"randamu/internal/domain"
+	"randamu/internal/pool"
+	"randamu/internal/proxy"
+	"randamu/internal/secrets"
+	"randamu/internal/store"
 )
 
 const adminToken = "e2e-admin-token"
@@ -134,8 +134,8 @@ func createFixture(t *testing.T, adminSrv *httptest.Server, geminiKeys ...string
 	}
 	adminJSON(t, adminSrv, http.MethodPost, "/admin/v1/users/"+user.ID.String()+"/client-keys",
 		`{"name":"e2e"}`, &created)
-	if !strings.HasPrefix(created.Key, "rmu_") {
-		t.Fatalf("client key %q does not look like a randomu key", created.Key)
+	if !strings.HasPrefix(created.Key, "rnd_") {
+		t.Fatalf("client key %q does not look like a randamu key", created.Key)
 	}
 
 	for _, key := range geminiKeys {

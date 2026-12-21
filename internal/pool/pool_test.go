@@ -9,9 +9,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"randomu/internal/domain"
-	"randomu/internal/secrets"
-	"randomu/internal/store"
+	"randamu/internal/domain"
+	"randamu/internal/secrets"
+	"randamu/internal/store"
 )
 
 type failureRecord struct {

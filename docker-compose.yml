@@ -2,30 +2,30 @@ services:
   postgres:
     image: postgres:17-alpine
     environment:
-      POSTGRES_USER: randomu
-      POSTGRES_PASSWORD: randomu
-      POSTGRES_DB: randomu
+      POSTGRES_USER: randamu
+      POSTGRES_PASSWORD: randamu
+      POSTGRES_DB: randamu
     ports:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U randomu -d randomu"]
+      test: ["CMD-SHELL", "pg_isready -U randamu -d randamu"]
       interval: 5s
       timeout: 3s
       retries: 10
 
-  randomu:
+  randamu:
     build: .
     depends_on:
       postgres:
         condition: service_healthy
     environment:
-      RANDOMU_ADDR: ":8080"
-      RANDOMU_DATABASE_URL: "postgres://randomu:randomu@postgres:5432/randomu?sslmode=disable"
-      RANDOMU_ADMIN_TOKEN: "dev-admin-token-change-me"
-      RANDOMU_ENCRYPTION_KEY: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-      RANDOMU_LOG_LEVEL: "info"
+      RANDAMU_ADDR: ":8080"
+      RANDAMU_DATABASE_URL: "postgres://randamu:randamu@postgres:5432/randamu?sslmode=disable"
+      RANDAMU_ADMIN_TOKEN: "dev-admin-token-change-me"
+      RANDAMU_ENCRYPTION_KEY: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      RANDAMU_LOG_LEVEL: "info"
     ports:
       - "8080:8080"
 

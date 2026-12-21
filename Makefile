@@ -1,13 +1,13 @@
-BINARY := bin/randomu
-TEST_DATABASE_URL ?= postgres://randomu:randomu@localhost:5432/randomu?sslmode=disable
+BINARY := bin/randamu
+TEST_DATABASE_URL ?= postgres://randamu:randamu@localhost:5432/randamu?sslmode=disable
 
 .PHONY: build run test test-integration vet fmt db-up db-down docker-up docker-down clean
 
 build:
-	go build -trimpath -o $(BINARY) ./cmd/randomu
+	go build -trimpath -o $(BINARY) ./cmd/randamu
 
 run:
-	go run ./cmd/randomu
+	go run ./cmd/randamu
 
 test:
 	go test -race ./...

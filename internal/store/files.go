@@ -5,7 +5,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"randomu/internal/domain"
+	"randamu/internal/domain"
 )
 
 // RememberFile records that fileName was created with geminiKeyID.

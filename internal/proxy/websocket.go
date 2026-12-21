@@ -13,9 +13,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"randomu/internal/domain"
-	"randomu/internal/httpapi"
-	"randomu/internal/pool"
+	"randamu/internal/domain"
+	"randamu/internal/httpapi"
+	"randamu/internal/pool"
 )
 
 const (

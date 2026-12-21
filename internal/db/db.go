@@ -17,7 +17,7 @@ import (
 var migrationsFS embed.FS
 
 // advisoryLockID serializes migrations between concurrently starting instances.
-const advisoryLockID int64 = 0x72616e646f6d75 // "randomu"
+const advisoryLockID int64 = 0x72616e646f6d75 // "randamu"
 
 // Open connects to PostgreSQL and verifies the connection.
 func Open(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
@@ -25,7 +25,7 @@ func Open(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse database url: %w", err)
 	}
-	cfg.ConnConfig.RuntimeParams["application_name"] = "randomu"
+	cfg.ConnConfig.RuntimeParams["application_name"] = "randamu"
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect database: %w", err)

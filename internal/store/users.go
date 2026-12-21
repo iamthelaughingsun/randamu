@@ -5,7 +5,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"randomu/internal/domain"
+	"randamu/internal/domain"
 )
 
 // CreateUser inserts a new user.

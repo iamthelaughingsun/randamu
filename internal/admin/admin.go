@@ -15,11 +15,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"randomu/internal/authkey"
-	"randomu/internal/domain"
-	"randomu/internal/httpapi"
-	"randomu/internal/secrets"
-	"randomu/internal/store"
+	"randamu/internal/authkey"
+	"randamu/internal/domain"
+	"randamu/internal/httpapi"
+	"randamu/internal/secrets"
+	"randamu/internal/store"
 )
 
 // Store is the persistence dependency of the admin API.

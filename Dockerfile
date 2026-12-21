@@ -7,16 +7,16 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/randomu ./cmd/randomu
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/randamu ./cmd/randamu
 
 FROM alpine:3.22
 RUN apk add --no-cache ca-certificates tzdata \
-    && addgroup -S randomu \
-    && adduser -S -G randomu randomu
+    && addgroup -S randamu \
+    && adduser -S -G randamu randamu
 
-COPY --from=build /out/randomu /usr/local/bin/randomu
+COPY --from=build /out/randamu /usr/local/bin/randamu
 
-USER randomu
+USER randamu
 EXPOSE 8080
 
-ENTRYPOINT ["/usr/local/bin/randomu"]
+ENTRYPOINT ["/usr/local/bin/randamu"]

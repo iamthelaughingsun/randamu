@@ -7,7 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"randomu/internal/domain"
+	"randamu/internal/domain"
 )
 
 // InsertAuditEntries bulk-inserts proxied request records.

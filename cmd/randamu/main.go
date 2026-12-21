@@ -1,4 +1,4 @@
-// Command randomu runs the Gemini API reverse proxy and its admin API.
+// Command randamu runs the Gemini API reverse proxy and its admin API.
 package main
 
 import (
@@ -13,20 +13,20 @@ import (
 	"syscall"
 	"time"
 
-	"randomu/internal/admin"
-	"randomu/internal/audit"
-	"randomu/internal/config"
-	"randomu/internal/db"
-	"randomu/internal/httpapi"
-	"randomu/internal/pool"
-	"randomu/internal/proxy"
-	"randomu/internal/secrets"
-	"randomu/internal/store"
+	"randamu/internal/admin"
+	"randamu/internal/audit"
+	"randamu/internal/config"
+	"randamu/internal/db"
+	"randamu/internal/httpapi"
+	"randamu/internal/pool"
+	"randamu/internal/proxy"
+	"randamu/internal/secrets"
+	"randamu/internal/store"
 )
 
 func main() {
 	if err := run(); err != nil {
-		slog.Error("randomu failed", "error", err)
+		slog.Error("randamu failed", "error", err)
 		os.Exit(1)
 	}
 }
@@ -145,7 +145,7 @@ func run() error {
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.ListenAndServe() }()
-	logger.Info("randomu started", "addr", cfg.Addr, "upstream", cfg.UpstreamBase)
+	logger.Info("randamu started", "addr", cfg.Addr, "upstream", cfg.UpstreamBase)
 
 	select {
 	case err := <-serveErr:
@@ -161,6 +161,6 @@ func run() error {
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("graceful shutdown: %w", err)
 	}
-	logger.Info("randomu stopped")
+	logger.Info("randamu stopped")
 	return nil
 }

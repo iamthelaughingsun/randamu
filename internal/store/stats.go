@@ -5,7 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"randomu/internal/domain"
+	"randamu/internal/domain"
 )
 
 // Stats returns aggregate counters for the admin dashboard.
