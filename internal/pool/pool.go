@@ -1,0 +1,163 @@
+// Package pool manages the shared pool of Gemini API keys: selection,
+// decryption, health tracking and Files API stickiness.
+package pool
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+
+	"randomu/internal/domain"
+	"randomu/internal/secrets"
+	"randomu/internal/store"
+)
+
+// ErrNoKeys means no healthy upstream key is currently available.
+var ErrNoKeys = errors.New("no upstream keys available")
+
+// Store is the persistence dependency of the pool.
+type Store interface {
+	ClaimGeminiKey(ctx context.Context, exclude []uuid.UUID) (domain.ClaimedKey, error)
+	ClaimGeminiKeyByID(ctx context.Context, id uuid.UUID) (domain.ClaimedKey, error)
+	MarkGeminiKeySuccess(ctx context.Context, id uuid.UUID) error
+	MarkGeminiKeyFailure(ctx context.Context, id uuid.UUID, cooldownUntil time.Time, message string) error
+	MarkGeminiKeyInvalid(ctx context.Context, id uuid.UUID, message string) error
+	FileRoute(ctx context.Context, fileName string) (domain.FileRoute, error)
+	RememberFile(ctx context.Context, fileName string, keyID uuid.UUID) error
+	ForgetFile(ctx context.Context, fileName string) error
+}
+
+// Pool distributes requests over the stored upstream keys.
+type Pool struct {
+	store         Store
+	box           *secrets.Box
+	log           *slog.Logger
+	cooldown      time.Duration
+	shortCooldown time.Duration
+	maxCooldown   time.Duration
+}
+
+// New returns a Pool. cooldown applies to 403/429 responses, shortCooldown to
+// upstream 5xx errors.
+func New(st Store, box *secrets.Box, log *slog.Logger, cooldown, shortCooldown time.Duration) *Pool {
+	if log == nil {
+		log = slog.Default()
+	}
+	if cooldown <= 0 {
+		cooldown = time.Minute
+	}
+	if shortCooldown <= 0 {
+		shortCooldown = 10 * time.Second
+	}
+	return &Pool{
+		store:         st,
+		box:           box,
+		log:           log,
+		cooldown:      cooldown,
+		shortCooldown: shortCooldown,
+		maxCooldown:   15 * time.Minute,
+	}
+}
+
+// Acquire claims a healthy key, decrypts it and returns it. exclude contains
+// keys already tried for the current request.
+func (p *Pool) Acquire(ctx context.Context, exclude []uuid.UUID) (domain.UpstreamKey, error) {
+	claimed, err := p.store.ClaimGeminiKey(ctx, exclude)
+	if errors.Is(err, store.ErrNotFound) {
+		return domain.UpstreamKey{}, ErrNoKeys
+	}
+	if err != nil {
+		return domain.UpstreamKey{}, fmt.Errorf("claim upstream key: %w", err)
+	}
+	return p.decrypt(ctx, claimed)
+}
+
+// StickyKey returns the key that owns a Files API resource, if it is healthy.
+func (p *Pool) StickyKey(ctx context.Context, fileName string) (domain.UpstreamKey, bool) {
+	route, err := p.store.FileRoute(ctx, fileName)
+	if err != nil {
+		return domain.UpstreamKey{}, false
+	}
+	claimed, err := p.store.ClaimGeminiKeyByID(ctx, route.GeminiKeyID)
+	if err != nil {
+		return domain.UpstreamKey{}, false
+	}
+	key, err := p.decrypt(ctx, claimed)
+	if err != nil {
+		return domain.UpstreamKey{}, false
+	}
+	return key, true
+}
+
+func (p *Pool) decrypt(ctx context.Context, claimed domain.ClaimedKey) (domain.UpstreamKey, error) {
+	plain, err := p.box.Decrypt(claimed.Ciphertext)
+	if err != nil {
+		if markErr := p.store.MarkGeminiKeyInvalid(ctx, claimed.ID, "stored key cannot be decrypted"); markErr != nil {
+			p.log.Error("mark key invalid", "key_id", claimed.ID, "error", markErr)
+		}
+		return domain.UpstreamKey{}, fmt.Errorf("decrypt upstream key %s: %w", claimed.ID, err)
+	}
+	key := domain.UpstreamKey{ID: claimed.ID, APIKey: string(plain)}
+	for i := range plain {
+		plain[i] = 0
+	}
+	return key, nil
+}
+
+// ReportSuccess clears the failure state of a key.
+func (p *Pool) ReportSuccess(ctx context.Context, id uuid.UUID) {
+	if err := p.store.MarkGeminiKeySuccess(ctx, id); err != nil {
+		p.log.Error("mark key success", "key_id", id, "error", err)
+	}
+}
+
+// ReportFailure applies a cooldown (or invalidates the key) after an upstream
+// error. HTTP 400/404 style client errors are not the key's fault and are
+// ignored.
+func (p *Pool) ReportFailure(ctx context.Context, id uuid.UUID, status int, retryAfter time.Duration, message string) {
+	var cooldown time.Duration
+	switch {
+	case status == http.StatusUnauthorized:
+		if err := p.store.MarkGeminiKeyInvalid(ctx, id, message); err != nil {
+			p.log.Error("mark key invalid", "key_id", id, "error", err)
+		}
+		return
+	case status == http.StatusTooManyRequests:
+		cooldown = retryAfter
+		if cooldown < p.cooldown {
+			cooldown = p.cooldown
+		}
+	case status == http.StatusForbidden:
+		cooldown = p.cooldown
+	case status >= 500 || status == http.StatusRequestTimeout:
+		cooldown = p.shortCooldown
+	default:
+		return
+	}
+	if cooldown > p.maxCooldown {
+		cooldown = p.maxCooldown
+	}
+	until := time.Now().Add(cooldown)
+	if err := p.store.MarkGeminiKeyFailure(ctx, id, until, message); err != nil {
+		p.log.Error("mark key failure", "key_id", id, "error", err)
+	}
+}
+
+// RememberFile records the key that created a file.
+func (p *Pool) RememberFile(ctx context.Context, fileName string, keyID uuid.UUID) {
+	if err := p.store.RememberFile(ctx, fileName, keyID); err != nil {
+		p.log.Error("remember file route", "file", fileName, "error", err)
+	}
+}
+
+// ForgetFile drops the sticky route of a deleted file.
+func (p *Pool) ForgetFile(ctx context.Context, fileName string) {
+	if err := p.store.ForgetFile(ctx, fileName); err != nil {
+		p.log.Error("forget file route", "file", fileName, "error", err)
+	}
+}

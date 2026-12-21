@@ -1,0 +1,427 @@
+// Package e2e_test contains integration tests that require a real
+// PostgreSQL. They are skipped unless TEST_DATABASE_URL is set.
+package e2e_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"randomu/internal/admin"
+	"randomu/internal/audit"
+	"randomu/internal/db"
+	"randomu/internal/domain"
+	"randomu/internal/pool"
+	"randomu/internal/proxy"
+	"randomu/internal/secrets"
+	"randomu/internal/store"
+)
+
+const adminToken = "e2e-admin-token"
+
+func TestE2E(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	ctx := context.Background()
+	dbPool, err := db.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dbPool.Close()
+	if err := db.Migrate(ctx, dbPool); err != nil {
+		t.Fatal(err)
+	}
+	box, err := secrets.New(bytes.Repeat([]byte{42}, secrets.KeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("admin lifecycle, key distribution and audit", func(t *testing.T) {
+		testAdminDistributionAndAudit(t, dbPool, box)
+	})
+	t.Run("429 puts a key into cooldown", func(t *testing.T) {
+		testCooldownOn429(t, dbPool, box)
+	})
+	t.Run("Files API stays on the uploading key", func(t *testing.T) {
+		testFilesStickiness(t, dbPool, box)
+	})
+}
+
+func testLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func truncate(t *testing.T, dbPool *pgxpool.Pool) {
+	t.Helper()
+	_, err := dbPool.Exec(context.Background(),
+		`TRUNCATE request_log, file_routes, gemini_keys, client_keys, users RESTART IDENTITY CASCADE`)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newAdminServer(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(admin.New(store.New(dbPool), box, adminToken, testLogger()))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func adminCall(t *testing.T, srv *httptest.Server, method, path, body string) (int, []byte) {
+	t.Helper()
+	req, err := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, data
+}
+
+func adminJSON(t *testing.T, srv *httptest.Server, method, path, body string, out any) {
+	t.Helper()
+	status, data := adminCall(t, srv, method, path, body)
+	if status < 200 || status >= 300 {
+		t.Fatalf("%s %s: status %d, body %s", method, path, status, data)
+	}
+	if out != nil {
+		if err := json.Unmarshal(data, out); err != nil {
+			t.Fatalf("decode %s: %v", data, err)
+		}
+	}
+}
+
+// createFixture creates a user, one client key and the given Gemini keys via
+// the admin API.
+func createFixture(t *testing.T, adminSrv *httptest.Server, geminiKeys ...string) (uuid.UUID, string) {
+	t.Helper()
+	var user domain.User
+	adminJSON(t, adminSrv, http.MethodPost, "/admin/v1/users",
+		`{"email":"e2e@example.com","name":"E2E"}`, &user)
+
+	var created struct {
+		domain.ClientKey
+		Key string `json:"key"`
+	}
+	adminJSON(t, adminSrv, http.MethodPost, "/admin/v1/users/"+user.ID.String()+"/client-keys",
+		`{"name":"e2e"}`, &created)
+	if !strings.HasPrefix(created.Key, "rmu_") {
+		t.Fatalf("client key %q does not look like a randomu key", created.Key)
+	}
+
+	for _, key := range geminiKeys {
+		var gemini domain.GeminiKey
+		adminJSON(t, adminSrv, http.MethodPost, "/admin/v1/gemini-keys",
+			fmt.Sprintf(`{"api_key":%q,"label":"test"}`, key), &gemini)
+	}
+	return user.ID, created.Key
+}
+
+// newProxyServer wires the real pool, audit writer and proxy against a fake
+// upstream. The returned shutdown function stops the server and flushes the
+// audit log; it is safe to call more than once.
+func newProxyServer(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box, upstreamURL *url.URL) (string, func()) {
+	t.Helper()
+	st := store.New(dbPool)
+	keyPool := pool.New(st, box, testLogger(), time.Minute, 5*time.Second)
+	auditWriter := audit.NewWriter(st, testLogger(), 256)
+	go auditWriter.Run()
+
+	p, err := proxy.New(proxy.Deps{
+		Upstream:         upstreamURL,
+		Auth:             st,
+		Keys:             keyPool,
+		Audit:            auditWriter,
+		Log:              testLogger(),
+		MaxAttempts:      3,
+		MaxBodyBytes:     1 << 20,
+		SpoolMemoryBytes: 1 << 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(p)
+
+	var once sync.Once
+	shutdown := func() {
+		once.Do(func() {
+			srv.Close()
+			auditWriter.Close()
+		})
+	}
+	t.Cleanup(shutdown)
+	return srv.URL, shutdown
+}
+
+func proxyCall(t *testing.T, proxyURL, method, path, clientKey, body string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(method, proxyURL+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("x-goog-api-key", clientKey)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, string(data)
+}
+
+func testAdminDistributionAndAudit(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
+	truncate(t, dbPool)
+	adminSrv := newAdminServer(t, dbPool, box)
+	_, clientKey := createFixture(t, adminSrv, "gemini-key-A", "gemini-key-B")
+
+	// The admin API must never reveal the plaintext Gemini keys.
+	status, data := adminCall(t, adminSrv, http.MethodGet, "/admin/v1/gemini-keys", "")
+	if status != http.StatusOK {
+		t.Fatalf("list gemini keys: status %d, body %s", status, data)
+	}
+	if strings.Contains(string(data), "gemini-key-") {
+		t.Fatalf("admin API leaked a Gemini key: %s", data)
+	}
+
+	// Keys are encrypted at rest.
+	rows, err := dbPool.Query(context.Background(), `SELECT key_ciphertext FROM gemini_keys`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decrypted []string
+	for rows.Next() {
+		var ciphertext []byte
+		if err := rows.Scan(&ciphertext); err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(ciphertext, []byte("gemini-key-")) {
+			t.Fatal("ciphertext contains the plaintext key")
+		}
+		plaintext, err := box.Decrypt(ciphertext)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decrypted = append(decrypted, string(plaintext))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	sort.Strings(decrypted)
+	if want := []string{"gemini-key-A", "gemini-key-B"}; !slices.Equal(decrypted, want) {
+		t.Fatalf("stored keys = %v, want %v", decrypted, want)
+	}
+
+	// The proxy must use both keys, and both requests must be audited.
+	var mu sync.Mutex
+	var seen []string
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Header.Get("x-goog-api-key"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"usageMetadata":{"promptTokenCount":3,"totalTokenCount":5}}`)
+	}))
+	defer upstreamSrv.Close()
+	upstreamURL, err := url.Parse(upstreamSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proxyURL, shutdown := newProxyServer(t, dbPool, box, upstreamURL)
+	for range 2 {
+		status, body := proxyCall(t, proxyURL, http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", clientKey, `{"contents":[]}`)
+		if status != http.StatusOK {
+			t.Fatalf("proxy: status %d, body %s", status, body)
+		}
+	}
+	shutdown()
+
+	mu.Lock()
+	sort.Strings(seen)
+	gotKeys := append([]string(nil), seen...)
+	mu.Unlock()
+	sort.Strings(gotKeys)
+	if want := []string{"gemini-key-A", "gemini-key-B"}; !slices.Equal(gotKeys, want) {
+		t.Fatalf("upstream saw keys %v, want both pool keys %v", gotKeys, want)
+	}
+
+	var logged, withKey int
+	if err := dbPool.QueryRow(context.Background(),
+		`SELECT count(*), count(gemini_key_id) FROM request_log`).Scan(&logged, &withKey); err != nil {
+		t.Fatal(err)
+	}
+	if logged != 2 || withKey != 2 {
+		t.Fatalf("request_log: %d rows, %d with a gemini key", logged, withKey)
+	}
+
+	var stats domain.Stats
+	adminJSON(t, adminSrv, http.MethodGet, "/admin/v1/stats", "", &stats)
+	if stats.Users != 1 || stats.ClientKeys != 1 || stats.Pool.Active != 2 || stats.RequestsLast24h != 2 {
+		t.Fatalf("stats = %+v", stats)
+	}
+}
+
+func testCooldownOn429(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
+	truncate(t, dbPool)
+	adminSrv := newAdminServer(t, dbPool, box)
+	_, clientKey := createFixture(t, adminSrv, "gemini-key-A", "gemini-key-B")
+
+	var mu sync.Mutex
+	calls := 0
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		if n == 1 {
+			w.Header().Set("Retry-After", "2")
+			w.WriteHeader(http.StatusTooManyRequests)
+			io.WriteString(w, `{"error":{"code":429}}`)
+			return
+		}
+		io.WriteString(w, `{"ok":true}`)
+	}))
+	defer upstreamSrv.Close()
+	upstreamURL, _ := url.Parse(upstreamSrv.URL)
+
+	proxyURL, shutdown := newProxyServer(t, dbPool, box, upstreamURL)
+	status, body := proxyCall(t, proxyURL, http.MethodPost, "/v1beta/models/x:generateContent", clientKey, `{}`)
+	if status != http.StatusOK {
+		t.Fatalf("proxy: status %d, body %s", status, body)
+	}
+	shutdown()
+
+	var cooling, failures int
+	var cooldownSeconds float64
+	if err := dbPool.QueryRow(context.Background(),
+		`SELECT count(*) FILTER (WHERE cooldown_until > now()),
+		        count(*) FILTER (WHERE consecutive_failures = 1),
+		        coalesce(max(extract(epoch FROM (cooldown_until - now()))), 0)
+		 FROM gemini_keys`).Scan(&cooling, &failures, &cooldownSeconds); err != nil {
+		t.Fatal(err)
+	}
+	if cooling != 1 || failures != 1 {
+		t.Fatalf("cooling=%d failures=%d, want 1/1", cooling, failures)
+	}
+	if cooldownSeconds < 50 || cooldownSeconds > 65 {
+		t.Fatalf("cooldown = %.1fs, want ~60s (the configured minimum)", cooldownSeconds)
+	}
+
+	var attempts, statusCode int
+	if err := dbPool.QueryRow(context.Background(),
+		`SELECT attempts, status_code FROM request_log`).Scan(&attempts, &statusCode); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 || statusCode != http.StatusOK {
+		t.Fatalf("audit: attempts=%d status=%d", attempts, statusCode)
+	}
+}
+
+func testFilesStickiness(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
+	truncate(t, dbPool)
+	adminSrv := newAdminServer(t, dbPool, box)
+	_, clientKey := createFixture(t, adminSrv, "gemini-key-A", "gemini-key-B")
+
+	var mu sync.Mutex
+	var seen []string
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Method+" "+r.URL.Path+" "+r.Header.Get("x-goog-api-key"))
+		mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/upload/v1beta/files":
+			io.WriteString(w, `{"file":{"name":"files/e2e"}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1beta/files/e2e":
+			io.WriteString(w, "file-content")
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1beta/files/e2e":
+			io.WriteString(w, `{}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstreamSrv.Close()
+	upstreamURL, _ := url.Parse(upstreamSrv.URL)
+
+	proxyURL, shutdown := newProxyServer(t, dbPool, box, upstreamURL)
+
+	if status, body := proxyCall(t, proxyURL, http.MethodPost, "/upload/v1beta/files", clientKey, "bytes"); status != http.StatusOK {
+		t.Fatalf("upload: status %d, body %s", status, body)
+	}
+	waitFor(t, "file route", func() bool {
+		var n int
+		err := dbPool.QueryRow(context.Background(), `SELECT count(*) FROM file_routes WHERE file_name = 'files/e2e'`).Scan(&n)
+		return err == nil && n == 1
+	})
+	if status, body := proxyCall(t, proxyURL, http.MethodGet, "/v1beta/files/e2e", clientKey, ""); status != http.StatusOK || body != "file-content" {
+		t.Fatalf("get: status %d, body %q", status, body)
+	}
+	if status, _ := proxyCall(t, proxyURL, http.MethodDelete, "/v1beta/files/e2e", clientKey, ""); status != http.StatusOK {
+		t.Fatalf("delete: status %d", status)
+	}
+	waitFor(t, "file route removal", func() bool {
+		var n int
+		err := dbPool.QueryRow(context.Background(), `SELECT count(*) FROM file_routes`).Scan(&n)
+		return err == nil && n == 0
+	})
+	shutdown()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 3 {
+		t.Fatalf("upstream saw %d requests: %v", len(seen), seen)
+	}
+	key := strings.Fields(seen[0])[2]
+	for _, entry := range seen {
+		if !strings.HasSuffix(entry, " "+key) {
+			t.Fatalf("Files API request switched keys: %v (first key %s)", seen, key)
+		}
+	}
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}

@@ -1,0 +1,115 @@
+// Package domain contains the shared data types of the randomu gateway.
+// Every other package may depend on it, so it must stay dependency-free.
+package domain
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// User is an account that owns client API keys and may have contributed
+// Gemini API keys to the shared pool.
+type User struct {
+	ID        uuid.UUID `json:"id"`
+	Email     string    `json:"email"`
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// ClientKey is an API key issued by randomu to a user. Only its hash is
+// stored; the plaintext value is shown exactly once at creation time.
+type ClientKey struct {
+	ID        uuid.UUID  `json:"id"`
+	UserID    uuid.UUID  `json:"user_id"`
+	Name      string     `json:"name"`
+	Prefix    string     `json:"prefix"`
+	CreatedAt time.Time  `json:"created_at"`
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+}
+
+// ClientIdentity is the authenticated caller behind a proxied request.
+type ClientIdentity struct {
+	KeyID  uuid.UUID
+	UserID uuid.UUID
+}
+
+// GeminiKeyStatus describes the health of a pooled upstream key.
+type GeminiKeyStatus string
+
+const (
+	GeminiKeyActive   GeminiKeyStatus = "active"
+	GeminiKeyDisabled GeminiKeyStatus = "disabled"
+	GeminiKeyInvalid  GeminiKeyStatus = "invalid"
+)
+
+// GeminiKey is a masked view of a pooled upstream key. The plaintext key is
+// never returned by any API; it is stored encrypted at rest.
+type GeminiKey struct {
+	ID                  uuid.UUID       `json:"id"`
+	OwnerUserID         *uuid.UUID      `json:"owner_user_id,omitempty"`
+	Label               string          `json:"label"`
+	Fingerprint         string          `json:"fingerprint"`
+	Status              GeminiKeyStatus `json:"status"`
+	CooldownUntil       *time.Time      `json:"cooldown_until,omitempty"`
+	LastUsedAt          *time.Time      `json:"last_used_at,omitempty"`
+	LastError           string          `json:"last_error,omitempty"`
+	ConsecutiveFailures int             `json:"consecutive_failures"`
+	TotalRequests       int64           `json:"total_requests"`
+	CreatedAt           time.Time       `json:"created_at"`
+}
+
+// UpstreamKey is a decrypted Gemini API key ready to be used for a request.
+type UpstreamKey struct {
+	ID     uuid.UUID
+	APIKey string
+}
+
+// ClaimedKey is what the store atomically hands out when a request picks an
+// upstream key. Ciphertext is decrypted by the pool before use.
+type ClaimedKey struct {
+	ID         uuid.UUID
+	Ciphertext []byte
+}
+
+// AuditEntry is one proxied request, persisted asynchronously.
+type AuditEntry struct {
+	RequestID      string
+	ClientKeyID    *uuid.UUID
+	GeminiKeyID    *uuid.UUID
+	Method         string
+	Path           string
+	Model          string
+	StatusCode     int
+	UpstreamStatus int
+	Attempts       int
+	LatencyMS      int
+	PromptTokens   *int64
+	TotalTokens    *int64
+	Error          string
+	CreatedAt      time.Time
+}
+
+// FileRoute remembers which upstream key created a Files API resource, so
+// subsequent operations on that file hit the same Gemini project.
+type FileRoute struct {
+	FileName    string    `json:"file_name"`
+	GeminiKeyID uuid.UUID `json:"gemini_key_id"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// PoolStats is the aggregate health of the upstream key pool.
+type PoolStats struct {
+	Active   int64 `json:"active"`
+	Disabled int64 `json:"disabled"`
+	Invalid  int64 `json:"invalid"`
+}
+
+// Stats is the payload of the admin statistics endpoint.
+type Stats struct {
+	Users           int64     `json:"users"`
+	ClientKeys      int64     `json:"client_keys"`
+	Pool            PoolStats `json:"pool"`
+	RequestsLast24h int64     `json:"requests_last_24h"`
+	ErrorsLast24h   int64     `json:"errors_last_24h"`
+}

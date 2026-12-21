@@ -1,0 +1,38 @@
+BINARY := bin/randomu
+TEST_DATABASE_URL ?= postgres://randomu:randomu@localhost:5432/randomu?sslmode=disable
+
+.PHONY: build run test test-integration vet fmt db-up db-down docker-up docker-down clean
+
+build:
+	go build -trimpath -o $(BINARY) ./cmd/randomu
+
+run:
+	go run ./cmd/randomu
+
+test:
+	go test -race ./...
+
+# Requires `make db-up` first.
+test-integration:
+	TEST_DATABASE_URL='$(TEST_DATABASE_URL)' go test -race -count=1 ./internal/e2e/...
+
+vet:
+	go vet ./...
+
+fmt:
+	gofmt -w .
+
+db-up:
+	docker compose up -d postgres
+
+db-down:
+	docker compose down
+
+docker-up:
+	docker compose up --build -d
+
+docker-down:
+	docker compose down
+
+clean:
+	rm -rf bin
