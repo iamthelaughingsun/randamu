@@ -1,0 +1,46 @@
+# Боевой compose для Coolify (сервер crssr). Локальная разработка и CI
+# продолжают использовать docker-compose.yml.
+#
+# Coolify подключает весь проект к своей сети, а Traefik маршрутизирует
+# домен из docker_compose_domains на первый expose-порт сервиса randamu.
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: randamu
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      POSTGRES_DB: randamu
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U randamu -d randamu"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  randamu:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      RANDAMU_ADDR: ":8080"
+      RANDAMU_DATABASE_URL: "postgres://randamu:${POSTGRES_PASSWORD}@postgres:5432/randamu?sslmode=disable"
+      RANDAMU_ADMIN_TOKEN: ${RANDAMU_ADMIN_TOKEN:?set in .env}
+      RANDAMU_ENCRYPTION_KEY: ${RANDAMU_ENCRYPTION_KEY:?set in .env}
+      RANDAMU_LOG_LEVEL: ${RANDAMU_LOG_LEVEL:-info}
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: "20m", max-file: "5"}
+
+volumes:
+  pgdata:

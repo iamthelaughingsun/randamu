@@ -1,0 +1,57 @@
+name: deploy
+
+# CD: после успешного ci на main деплоим в Coolify на crssr (https://randamu.crssr.ru).
+# Секреты репозитория: COOLIFY_URL, COOLIFY_TOKEN, COOLIFY_APP_UUID.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Деплой в Coolify
+        env:
+          COOLIFY_URL: ${{ secrets.COOLIFY_URL }}
+          COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+          APP_UUID: ${{ secrets.COOLIFY_APP_UUID }}
+        run: |
+          set -euo pipefail
+          test -n "$COOLIFY_URL" && test -n "$COOLIFY_TOKEN" && test -n "$APP_UUID" \
+            || { echo 'нет секретов COOLIFY_URL / COOLIFY_TOKEN / COOLIFY_APP_UUID'; exit 1; }
+          resp=$(curl -fsS -X POST "$COOLIFY_URL/api/v1/deploy" \
+            -H "Authorization: Bearer $COOLIFY_TOKEN" \
+            -H 'Content-Type: application/json' \
+            -d "{\"uuid\":\"$APP_UUID\"}")
+          echo "$resp"
+          deployment=$(echo "$resp" | python3 -c 'import sys, json; print(json.load(sys.stdin)["deployments"][0].get("deployment_uuid", ""))')
+          if [ -z "$deployment" ]; then echo 'деплой не поставлен в очередь'; exit 1; fi
+          # Coolify ставит деплой в очередь и возвращает uuid сразу - ждём итог
+          for _ in $(seq 90); do
+            status=$(curl -fsS "$COOLIFY_URL/api/v1/deployments/$deployment" \
+              -H "Authorization: Bearer $COOLIFY_TOKEN" \
+              | python3 -c 'import sys, json; print(json.load(sys.stdin).get("status", ""))')
+            echo "status: $status"
+            case "$status" in
+              finished) exit 0 ;;
+              failed|cancelled*) echo 'деплой провален'; exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo 'деплой не завершился за 15 минут'; exit 1
+
+      - name: Проверка снаружи
+        run: |
+          for i in $(seq 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 https://randamu.crssr.ru/healthz || true)
+            [ "$code" = "200" ] && { echo "randamu.crssr.ru/healthz -> $code"; exit 0; }
+            sleep 10
+          done
+          echo "randamu.crssr.ru не отвечает 200"; exit 1

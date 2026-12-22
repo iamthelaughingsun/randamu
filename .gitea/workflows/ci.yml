@@ -1,0 +1,28 @@
+name: ci
+
+# CI крутится на gitea-runner сервера crssr, а не на GitHub-hosted раннерах.
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: vet + unit tests
+        run: go vet ./... && go test -race ./...
+
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Проверка боевого compose
+        run: |
+          POSTGRES_PASSWORD=x RANDAMU_ADMIN_TOKEN=x RANDAMU_ENCRYPTION_KEY=x \
+            docker compose -f docker-compose.prod.yml config --quiet
