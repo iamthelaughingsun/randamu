@@ -1,5 +1,5 @@
-// Package pool manages the shared pool of Gemini API keys: selection,
-// decryption, health tracking and Files API stickiness.
+// Package pool manages the shared pool of upstream API keys: selection per
+// provider, decryption, health tracking and Files API stickiness.
 package pool
 
 import (
@@ -22,17 +22,18 @@ var ErrNoKeys = errors.New("no upstream keys available")
 
 // Store is the persistence dependency of the pool.
 type Store interface {
-	ClaimGeminiKey(ctx context.Context, exclude []uuid.UUID) (domain.ClaimedKey, error)
-	ClaimGeminiKeyByID(ctx context.Context, id uuid.UUID) (domain.ClaimedKey, error)
-	MarkGeminiKeySuccess(ctx context.Context, id uuid.UUID) error
-	MarkGeminiKeyFailure(ctx context.Context, id uuid.UUID, cooldownUntil time.Time, message string) error
-	MarkGeminiKeyInvalid(ctx context.Context, id uuid.UUID, message string) error
+	ClaimKey(ctx context.Context, providerID uuid.UUID, exclude []uuid.UUID) (domain.ClaimedKey, error)
+	ClaimKeyByID(ctx context.Context, id uuid.UUID) (domain.ClaimedKey, error)
+	MarkKeySuccess(ctx context.Context, id uuid.UUID) error
+	MarkKeyFailure(ctx context.Context, id uuid.UUID, cooldownUntil time.Time, message string) error
+	MarkKeyInvalid(ctx context.Context, id uuid.UUID, message string) error
+	GetProvider(ctx context.Context, id uuid.UUID) (domain.Provider, error)
 	FileRoute(ctx context.Context, fileName string) (domain.FileRoute, error)
 	RememberFile(ctx context.Context, fileName string, keyID uuid.UUID) error
 	ForgetFile(ctx context.Context, fileName string) error
 }
 
-// Pool distributes requests over the stored upstream keys.
+// Pool distributes requests over the stored upstream keys of each provider.
 type Pool struct {
 	store         Store
 	box           *secrets.Box
@@ -64,45 +65,54 @@ func New(st Store, box *secrets.Box, log *slog.Logger, cooldown, shortCooldown t
 	}
 }
 
-// Acquire claims a healthy key, decrypts it and returns it. exclude contains
-// keys already tried for the current request.
-func (p *Pool) Acquire(ctx context.Context, exclude []uuid.UUID) (domain.UpstreamKey, error) {
-	claimed, err := p.store.ClaimGeminiKey(ctx, exclude)
+// Acquire claims a healthy key of the provider, decrypts it and returns the
+// full route. exclude contains keys already tried for the current request.
+func (p *Pool) Acquire(ctx context.Context, provider domain.Provider, exclude []uuid.UUID) (domain.Route, error) {
+	claimed, err := p.store.ClaimKey(ctx, provider.ID, exclude)
 	if errors.Is(err, store.ErrNotFound) {
-		return domain.UpstreamKey{}, ErrNoKeys
+		return domain.Route{}, ErrNoKeys
 	}
 	if err != nil {
-		return domain.UpstreamKey{}, fmt.Errorf("claim upstream key: %w", err)
-	}
-	return p.decrypt(ctx, claimed)
-}
-
-// StickyKey returns the key that owns a Files API resource, if it is healthy.
-func (p *Pool) StickyKey(ctx context.Context, fileName string) (domain.UpstreamKey, bool) {
-	route, err := p.store.FileRoute(ctx, fileName)
-	if err != nil {
-		return domain.UpstreamKey{}, false
-	}
-	claimed, err := p.store.ClaimGeminiKeyByID(ctx, route.GeminiKeyID)
-	if err != nil {
-		return domain.UpstreamKey{}, false
+		return domain.Route{}, fmt.Errorf("claim upstream key: %w", err)
 	}
 	key, err := p.decrypt(ctx, claimed)
 	if err != nil {
-		return domain.UpstreamKey{}, false
+		return domain.Route{}, err
 	}
-	return key, true
+	return domain.Route{Key: key, Provider: provider}, nil
 }
 
-func (p *Pool) decrypt(ctx context.Context, claimed domain.ClaimedKey) (domain.UpstreamKey, error) {
+// StickyKey returns the key that owns a Files API resource, if it is healthy,
+// together with its provider.
+func (p *Pool) StickyKey(ctx context.Context, fileName string) (domain.Route, bool) {
+	route, err := p.store.FileRoute(ctx, fileName)
+	if err != nil {
+		return domain.Route{}, false
+	}
+	claimed, err := p.store.ClaimKeyByID(ctx, route.UpstreamKeyID)
+	if err != nil {
+		return domain.Route{}, false
+	}
+	key, err := p.decrypt(ctx, claimed)
+	if err != nil {
+		return domain.Route{}, false
+	}
+	provider, err := p.store.GetProvider(ctx, claimed.ProviderID)
+	if err != nil {
+		return domain.Route{}, false
+	}
+	return domain.Route{Key: key, Provider: provider}, true
+}
+
+func (p *Pool) decrypt(ctx context.Context, claimed domain.ClaimedKey) (domain.Key, error) {
 	plain, err := p.box.Decrypt(claimed.Ciphertext)
 	if err != nil {
-		if markErr := p.store.MarkGeminiKeyInvalid(ctx, claimed.ID, "stored key cannot be decrypted"); markErr != nil {
+		if markErr := p.store.MarkKeyInvalid(ctx, claimed.ID, "stored key cannot be decrypted"); markErr != nil {
 			p.log.Error("mark key invalid", "key_id", claimed.ID, "error", markErr)
 		}
-		return domain.UpstreamKey{}, fmt.Errorf("decrypt upstream key %s: %w", claimed.ID, err)
+		return domain.Key{}, fmt.Errorf("decrypt upstream key %s: %w", claimed.ID, err)
 	}
-	key := domain.UpstreamKey{ID: claimed.ID, APIKey: string(plain)}
+	key := domain.Key{ID: claimed.ID, ProviderID: claimed.ProviderID, APIKey: string(plain)}
 	for i := range plain {
 		plain[i] = 0
 	}
@@ -111,7 +121,7 @@ func (p *Pool) decrypt(ctx context.Context, claimed domain.ClaimedKey) (domain.U
 
 // ReportSuccess clears the failure state of a key.
 func (p *Pool) ReportSuccess(ctx context.Context, id uuid.UUID) {
-	if err := p.store.MarkGeminiKeySuccess(ctx, id); err != nil {
+	if err := p.store.MarkKeySuccess(ctx, id); err != nil {
 		p.log.Error("mark key success", "key_id", id, "error", err)
 	}
 }
@@ -123,7 +133,7 @@ func (p *Pool) ReportFailure(ctx context.Context, id uuid.UUID, status int, retr
 	var cooldown time.Duration
 	switch {
 	case status == http.StatusUnauthorized:
-		if err := p.store.MarkGeminiKeyInvalid(ctx, id, message); err != nil {
+		if err := p.store.MarkKeyInvalid(ctx, id, message); err != nil {
 			p.log.Error("mark key invalid", "key_id", id, "error", err)
 		}
 		return
@@ -143,7 +153,7 @@ func (p *Pool) ReportFailure(ctx context.Context, id uuid.UUID, status int, retr
 		cooldown = p.maxCooldown
 	}
 	until := time.Now().Add(cooldown)
-	if err := p.store.MarkGeminiKeyFailure(ctx, id, until, message); err != nil {
+	if err := p.store.MarkKeyFailure(ctx, id, until, message); err != nil {
 		p.log.Error("mark key failure", "key_id", id, "error", err)
 	}
 }

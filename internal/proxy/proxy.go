@@ -1,5 +1,5 @@
-// Package proxy implements the Gemini API reverse proxy: client
-// authentication, upstream key selection with retries and streaming.
+// Package proxy implements the upstream reverse proxy: client
+// authentication, provider routing, key selection with retries and streaming.
 package proxy
 
 import (
@@ -37,12 +37,17 @@ type Authenticator interface {
 
 // KeyManager hands out upstream keys and records their health.
 type KeyManager interface {
-	Acquire(ctx context.Context, exclude []uuid.UUID) (domain.UpstreamKey, error)
+	Acquire(ctx context.Context, provider domain.Provider, exclude []uuid.UUID) (domain.Route, error)
 	ReportSuccess(ctx context.Context, id uuid.UUID)
 	ReportFailure(ctx context.Context, id uuid.UUID, status int, retryAfter time.Duration, message string)
-	StickyKey(ctx context.Context, fileName string) (domain.UpstreamKey, bool)
+	StickyKey(ctx context.Context, fileName string) (domain.Route, bool)
 	RememberFile(ctx context.Context, fileName string, keyID uuid.UUID)
 	ForgetFile(ctx context.Context, fileName string)
+}
+
+// Router resolves a request path to a provider and the upstream path.
+type Router interface {
+	Resolve(ctx context.Context, path string) (domain.Provider, string, bool)
 }
 
 // AuditRecorder persists request records without blocking the proxy.
@@ -52,10 +57,10 @@ type AuditRecorder interface {
 
 // Deps are the dependencies of a Proxy.
 type Deps struct {
-	Upstream         *url.URL
 	HTTPClient       *http.Client
 	Auth             Authenticator
 	Keys             KeyManager
+	Router           Router
 	Audit            AuditRecorder
 	Log              *slog.Logger
 	Limiter          *httpapi.Limiter
@@ -65,12 +70,12 @@ type Deps struct {
 	Now              func() time.Time
 }
 
-// Proxy is the Gemini API reverse proxy handler.
+// Proxy is the upstream reverse proxy handler.
 type Proxy struct {
-	upstream     *url.URL
 	client       *http.Client
 	auth         Authenticator
 	keys         KeyManager
+	router       Router
 	audit        AuditRecorder
 	log          *slog.Logger
 	limiter      *httpapi.Limiter
@@ -82,17 +87,14 @@ type Proxy struct {
 
 // New validates deps and returns a Proxy.
 func New(deps Deps) (*Proxy, error) {
-	if deps.Upstream == nil {
-		return nil, errors.New("proxy: upstream URL is required")
-	}
-	if deps.Auth == nil || deps.Keys == nil || deps.Audit == nil {
-		return nil, errors.New("proxy: auth, keys and audit are required")
+	if deps.Auth == nil || deps.Keys == nil || deps.Router == nil || deps.Audit == nil {
+		return nil, errors.New("proxy: auth, keys, router and audit are required")
 	}
 	p := &Proxy{
-		upstream:     deps.Upstream,
 		client:       deps.HTTPClient,
 		auth:         deps.Auth,
 		keys:         deps.Keys,
+		router:       deps.Router,
 		audit:        deps.Audit,
 		log:          deps.Log,
 		limiter:      deps.Limiter,
@@ -125,8 +127,6 @@ func New(deps Deps) (*Proxy, error) {
 	return p, nil
 }
 
-type keySource int
-
 // attemptFailure remembers the last upstream error so it can be reported to
 // the client when the pool runs out of keys.
 type attemptFailure struct {
@@ -135,6 +135,10 @@ type attemptFailure struct {
 	message    string
 }
 
+// keySource remembers where the client sent its key, so the upstream
+// credential is replaced in the same place.
+type keySource int
+
 const (
 	keySourceHeader keySource = iota
 	keySourceAuthorization
@@ -142,7 +146,7 @@ const (
 )
 
 // extractClientKey pulls the randamu key from the same places Gemini accepts
-// its own key.
+// its own key, plus the OpenAI-style Authorization header.
 func extractClientKey(r *http.Request) (string, keySource) {
 	if v := strings.TrimSpace(r.Header.Get("x-goog-api-key")); v != "" {
 		return v, keySourceHeader
@@ -151,6 +155,9 @@ func extractClientKey(r *http.Request) (string, keySource) {
 		return v, keySourceAuthorization
 	}
 	if v := strings.TrimSpace(r.URL.Query().Get("key")); v != "" {
+		return v, keySourceQuery
+	}
+	if v := strings.TrimSpace(r.URL.Query().Get("api_key")); v != "" {
 		return v, keySourceQuery
 	}
 	return "", keySourceHeader
@@ -185,10 +192,17 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	provider, upstreamPath, ok := p.router.Resolve(r.Context(), r.URL.Path)
+	if !ok {
+		httpapi.WriteError(w, http.StatusNotFound,
+			"unknown provider route: use /openai/<provider>/... for OpenAI-compatible providers")
+		return
+	}
+
 	// WebSocket upgrades (Gemini Live API) are tunneled instead of proxied as
 	// regular HTTP: after the handshake the bytes are opaque frames.
 	if isWebSocketUpgrade(r) {
-		p.serveWebSocket(w, r, identity, source, requestID, start, modelFromPath(r.URL.Path))
+		p.serveWebSocket(w, r, identity, requestID, start, provider, upstreamPath, modelFromPath(upstreamPath))
 		return
 	}
 
@@ -205,17 +219,18 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer spooled.Cleanup()
 
-	target := p.targetURL(r.URL)
-	model := modelFromPath(r.URL.Path)
-	fileName := fileResourceName(r.Method, r.URL.Path)
+	target := targetURL(provider, upstreamPath, r.URL)
+	model := modelFromPath(upstreamPath)
+	fileName := fileResourceName(r.Method, upstreamPath)
 
 	exclude := make([]uuid.UUID, 0, p.maxAttempts)
 	attempts := 0
 	var lastErr error
 	var lastFailure *attemptFailure
+	var usedRoute domain.Route
 
 	for attempts < p.maxAttempts {
-		key, ok := p.pickKey(r.Context(), fileName, attempts == 0, exclude)
+		route, ok := p.pickKey(r.Context(), provider, fileName, attempts == 0, exclude)
 		if !ok {
 			if lastErr == nil {
 				lastErr = pool.ErrNoKeys
@@ -223,6 +238,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		attempts++
+		usedRoute = route
 
 		body, err := spooled.Reader()
 		if err != nil {
@@ -244,16 +260,16 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if auth := req.Header.Get("Authorization"); bearerToken(auth) == rawKey {
 			req.Header.Del("Authorization")
 		}
-		req.Header.Set("x-goog-api-key", key.APIKey)
-		if source == keySourceAuthorization {
-			req.Header.Set("Authorization", "Bearer "+key.APIKey)
+		if req.Header.Get("x-goog-api-key") == rawKey {
+			req.Header.Del("x-goog-api-key")
 		}
+		applyUpstreamKey(req.Header, route, source)
 
 		resp, err := p.client.Do(req)
 		if err != nil {
 			lastErr = err
-			exclude = append(exclude, key.ID)
-			p.log.Warn("upstream request failed", "request_id", requestID, "path", r.URL.Path, "error", err)
+			exclude = append(exclude, route.Key.ID)
+			p.log.Warn("upstream request failed", "request_id", requestID, "path", upstreamPath, "error", err)
 			continue
 		}
 		// Only error responses are peeked: their bodies are small and finite,
@@ -265,28 +281,28 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		if isRetryableStatus(resp.StatusCode) && attempts < p.maxAttempts {
 			retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"), peek, p.now())
-			p.keys.ReportFailure(r.Context(), key.ID, resp.StatusCode, retryAfter, truncate(string(peek), 512))
+			p.keys.ReportFailure(r.Context(), route.Key.ID, resp.StatusCode, retryAfter, truncate(string(peek), 512))
 			lastFailure = &attemptFailure{
 				status:     resp.StatusCode,
 				retryAfter: retryAfter,
 				message:    truncate(string(peek), 512),
 			}
-			exclude = append(exclude, key.ID)
+			exclude = append(exclude, route.Key.ID)
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 			_ = resp.Body.Close()
 			p.log.Warn("upstream error, retrying with another key",
-				"request_id", requestID, "status", resp.StatusCode, "attempt", attempts, "path", r.URL.Path)
+				"request_id", requestID, "status", resp.StatusCode, "attempt", attempts, "path", upstreamPath)
 			continue
 		}
 
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			p.keys.ReportSuccess(r.Context(), key.ID)
+			p.keys.ReportSuccess(r.Context(), route.Key.ID)
 		} else if isRetryableStatus(resp.StatusCode) {
 			retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"), peek, p.now())
-			p.keys.ReportFailure(r.Context(), key.ID, resp.StatusCode, retryAfter, truncate(string(peek), 512))
+			p.keys.ReportFailure(r.Context(), route.Key.ID, resp.StatusCode, retryAfter, truncate(string(peek), 512))
 		}
 
-		p.respond(w, r, resp, peek, key, identity, attempts, start, model, fileName)
+		p.respond(w, r, resp, peek, route, identity, attempts, start, model, fileName)
 		return
 	}
 
@@ -295,7 +311,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if retryAfter > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
 	}
-	p.audit.Record(domain.AuditEntry{
+	entry := domain.AuditEntry{
 		RequestID:      requestID,
 		ClientKeyID:    &identity.KeyID,
 		Method:         r.Method,
@@ -307,8 +323,28 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		LatencyMS:      int(p.now().Sub(start).Milliseconds()),
 		Error:          p.failureErrorText(lastErr, lastFailure, message),
 		CreatedAt:      p.now(),
-	})
+	}
+	entry.ProviderID = &provider.ID
+	if usedRoute.Key.ID != uuid.Nil {
+		entry.UpstreamKeyID = &usedRoute.Key.ID
+	}
+	p.audit.Record(entry)
 	httpapi.WriteError(w, status, message)
+}
+
+// applyUpstreamKey replaces the client credential with the pooled key using
+// the authentication scheme of the provider.
+func applyUpstreamKey(h http.Header, route domain.Route, source keySource) {
+	switch route.Provider.Kind {
+	case domain.ProviderOpenAI:
+		h.Set("Authorization", "Bearer "+route.Key.APIKey)
+		h.Del("x-goog-api-key")
+	default:
+		h.Set("x-goog-api-key", route.Key.APIKey)
+		if source == keySourceAuthorization {
+			h.Set("Authorization", "Bearer "+route.Key.APIKey)
+		}
+	}
 }
 
 // failureResponse maps the state of an exhausted attempt loop to the response
@@ -349,24 +385,26 @@ func (p *Proxy) failureErrorText(lastErr error, lastFailure *attemptFailure, fal
 }
 
 // pickKey prefers the sticky key of a Files API resource on the first attempt
-// and falls back to the shared pool.
-func (p *Proxy) pickKey(ctx context.Context, fileName string, first bool, exclude []uuid.UUID) (domain.UpstreamKey, bool) {
+// and falls back to the provider's pool.
+func (p *Proxy) pickKey(ctx context.Context, provider domain.Provider, fileName string,
+	first bool, exclude []uuid.UUID) (domain.Route, bool) {
+
 	if first && fileName != "" {
-		if key, ok := p.keys.StickyKey(ctx, fileName); ok {
-			return key, true
+		if route, ok := p.keys.StickyKey(ctx, fileName); ok {
+			return route, true
 		}
 	}
-	key, err := p.keys.Acquire(ctx, exclude)
+	route, err := p.keys.Acquire(ctx, provider, exclude)
 	if err != nil {
-		return domain.UpstreamKey{}, false
+		return domain.Route{}, false
 	}
-	return key, true
+	return route, true
 }
 
 // respond forwards the upstream response to the client and records the audit
 // entry once the body has been streamed.
 func (p *Proxy) respond(w http.ResponseWriter, r *http.Request, resp *http.Response,
-	peek []byte, key domain.UpstreamKey, identity domain.ClientIdentity,
+	peek []byte, route domain.Route, identity domain.ClientIdentity,
 	attempts int, start time.Time, model, fileName string) {
 
 	defer resp.Body.Close()
@@ -392,7 +430,7 @@ func (p *Proxy) respond(w http.ResponseWriter, r *http.Request, resp *http.Respo
 	if copyErr == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		if isUpload {
 			if name := uploadedFileName(capture); name != "" {
-				p.keys.RememberFile(ctx, name, key.ID)
+				p.keys.RememberFile(ctx, name, route.Key.ID)
 			}
 		}
 		if r.Method == http.MethodDelete && fileName != "" {
@@ -417,7 +455,8 @@ func (p *Proxy) respond(w http.ResponseWriter, r *http.Request, resp *http.Respo
 	p.audit.Record(domain.AuditEntry{
 		RequestID:      httpapi.GetRequestID(ctx),
 		ClientKeyID:    &clientKeyID,
-		GeminiKeyID:    &key.ID,
+		UpstreamKeyID:  &route.Key.ID,
+		ProviderID:     &route.Provider.ID,
 		Method:         r.Method,
 		Path:           r.URL.Path,
 		Model:          model,
@@ -432,13 +471,14 @@ func (p *Proxy) respond(w http.ResponseWriter, r *http.Request, resp *http.Respo
 	})
 }
 
-// targetURL joins the upstream base with the incoming path and query,
-// stripping the client key from the query string.
-func (p *Proxy) targetURL(u *url.URL) string {
-	base := strings.TrimRight(p.upstream.String(), "/")
+// targetURL joins the provider base URL, its path prefix and the forwarded
+// path with the incoming query, stripping the client key.
+func targetURL(provider domain.Provider, upstreamPath string, u *url.URL) string {
+	base := strings.TrimRight(provider.BaseURL, "/") + strings.TrimRight(provider.PathPrefix, "/")
 	query := u.Query()
 	query.Del("key")
-	target := base + u.EscapedPath()
+	query.Del("api_key")
+	target := base + upstreamPath
 	if encoded := query.Encode(); encoded != "" {
 		target += "?" + encoded
 	}
@@ -544,11 +584,19 @@ func parseUsage(body []byte) (prompt, total *int64) {
 			PromptTokenCount *int64 `json:"promptTokenCount"`
 			TotalTokenCount  *int64 `json:"totalTokenCount"`
 		} `json:"usageMetadata"`
+		Usage struct {
+			PromptTokens *int64 `json:"prompt_tokens"`
+			TotalTokens  *int64 `json:"total_tokens"`
+		} `json:"usage"`
 	}
 	if json.Unmarshal(body, &payload) != nil {
 		return nil, nil
 	}
-	return payload.UsageMetadata.PromptTokenCount, payload.UsageMetadata.TotalTokenCount
+	prompt, total = payload.UsageMetadata.PromptTokenCount, payload.UsageMetadata.TotalTokenCount
+	if prompt == nil && total == nil {
+		prompt, total = payload.Usage.PromptTokens, payload.Usage.TotalTokens
+	}
+	return prompt, total
 }
 
 func truncate(s string, n int) string {

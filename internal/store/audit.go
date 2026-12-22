@@ -18,14 +18,15 @@ func (s *Store) InsertAuditEntries(ctx context.Context, entries []domain.AuditEn
 	rows := make([][]any, len(entries))
 	for i, e := range entries {
 		rows[i] = []any{
-			e.RequestID, nullableUUID(e.ClientKeyID), nullableUUID(e.GeminiKeyID),
-			e.Method, e.Path, e.Model, e.StatusCode, e.UpstreamStatus, e.Attempts,
+			e.RequestID, nullableUUID(e.ClientKeyID), nullableUUID(e.UpstreamKeyID),
+			nullableUUID(e.ProviderID), e.Method, e.Path, e.Model,
+			e.StatusCode, e.UpstreamStatus, e.Attempts,
 			e.LatencyMS, nullableInt64(e.PromptTokens), nullableInt64(e.TotalTokens),
 			e.Error, e.CreatedAt,
 		}
 	}
 	_, err := s.pool.CopyFrom(ctx, pgx.Identifier{"request_log"},
-		[]string{"request_id", "client_key_id", "gemini_key_id", "method", "path", "model",
+		[]string{"request_id", "client_key_id", "upstream_key_id", "provider_id", "method", "path", "model",
 			"status_code", "upstream_status", "attempts", "latency_ms", "prompt_tokens",
 			"total_tokens", "error", "created_at"},
 		pgx.CopyFromRows(rows))

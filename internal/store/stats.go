@@ -15,7 +15,8 @@ func (s *Store) Stats(ctx context.Context) (domain.Stats, error) {
 	batch := &pgx.Batch{}
 	batch.Queue(`SELECT count(*) FROM users`)
 	batch.Queue(`SELECT count(*) FROM client_keys WHERE revoked_at IS NULL`)
-	batch.Queue(`SELECT status, count(*) FROM gemini_keys GROUP BY status`)
+	batch.Queue(`SELECT count(*) FROM providers`)
+	batch.Queue(`SELECT status, count(*) FROM upstream_keys GROUP BY status`)
 	batch.Queue(`SELECT count(*),
 		count(*) FILTER (WHERE status_code >= 400)
 		FROM request_log WHERE created_at >= now() - interval '24 hours'`)
@@ -29,24 +30,27 @@ func (s *Store) Stats(ctx context.Context) (domain.Stats, error) {
 	if err := results.QueryRow().Scan(&st.ClientKeys); err != nil {
 		return st, mapError(err)
 	}
+	if err := results.QueryRow().Scan(&st.Providers); err != nil {
+		return st, mapError(err)
+	}
 
 	rows, err := results.Query()
 	if err != nil {
 		return st, mapError(err)
 	}
 	for rows.Next() {
-		var status domain.GeminiKeyStatus
+		var status domain.UpstreamKeyStatus
 		var count int64
 		if err := rows.Scan(&status, &count); err != nil {
 			rows.Close()
 			return st, mapError(err)
 		}
 		switch status {
-		case domain.GeminiKeyActive:
+		case domain.UpstreamKeyActive:
 			st.Pool.Active = count
-		case domain.GeminiKeyDisabled:
+		case domain.UpstreamKeyDisabled:
 			st.Pool.Disabled = count
-		case domain.GeminiKeyInvalid:
+		case domain.UpstreamKeyInvalid:
 			st.Pool.Invalid = count
 		}
 	}

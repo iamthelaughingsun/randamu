@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -45,10 +46,10 @@ func headerHasToken(h http.Header, name, token string) bool {
 }
 
 // serveWebSocket picks an upstream key and establishes a WebSocket tunnel to
-// the Gemini Live API. Upstream rejections are retried with another key before
-// the client connection is hijacked; once upgraded, frames are relayed as-is.
+// the provider. Upstream rejections are retried with another key before the
+// client connection is hijacked; once upgraded, frames are relayed as-is.
 func (p *Proxy) serveWebSocket(w http.ResponseWriter, r *http.Request, identity domain.ClientIdentity,
-	source keySource, requestID string, start time.Time, model string) {
+	requestID string, start time.Time, provider domain.Provider, upstreamPath, model string) {
 
 	exclude := make([]uuid.UUID, 0, p.maxAttempts)
 	attempts := 0
@@ -56,7 +57,7 @@ func (p *Proxy) serveWebSocket(w http.ResponseWriter, r *http.Request, identity 
 	var lastFailure *attemptFailure
 
 	for attempts < p.maxAttempts {
-		key, ok := p.pickKey(r.Context(), "", attempts == 0, exclude)
+		route, ok := p.pickKey(r.Context(), provider, "", attempts == 0, exclude)
 		if !ok {
 			if lastErr == nil {
 				lastErr = pool.ErrNoKeys
@@ -65,12 +66,12 @@ func (p *Proxy) serveWebSocket(w http.ResponseWriter, r *http.Request, identity 
 		}
 		attempts++
 
-		upstreamConn, upstreamReader, resp, err := p.dialWebSocketUpstream(r, key, source)
+		upstreamConn, upstreamReader, resp, err := p.dialWebSocketUpstream(r, route, upstreamPath)
 		if err != nil {
 			lastErr = err
-			exclude = append(exclude, key.ID)
+			exclude = append(exclude, route.Key.ID)
 			p.log.Warn("websocket upstream dial failed",
-				"request_id", requestID, "path", r.URL.Path, "error", err)
+				"request_id", requestID, "path", upstreamPath, "error", err)
 			continue
 		}
 
@@ -83,11 +84,12 @@ func (p *Proxy) serveWebSocket(w http.ResponseWriter, r *http.Request, identity 
 					"websocket upgrade is not supported on this connection")
 				return
 			}
-			p.keys.ReportSuccess(r.Context(), key.ID)
+			p.keys.ReportSuccess(r.Context(), route.Key.ID)
 			p.audit.Record(domain.AuditEntry{
 				RequestID:      requestID,
 				ClientKeyID:    &identity.KeyID,
-				GeminiKeyID:    &key.ID,
+				UpstreamKeyID:  &route.Key.ID,
+				ProviderID:     &route.Provider.ID,
 				Method:         r.Method,
 				Path:           r.URL.Path,
 				Model:          model,
@@ -103,13 +105,13 @@ func (p *Proxy) serveWebSocket(w http.ResponseWriter, r *http.Request, identity 
 
 		peek, _ := io.ReadAll(io.LimitReader(resp.Body, peekLimit))
 		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"), peek, p.now())
-		p.keys.ReportFailure(r.Context(), key.ID, resp.StatusCode, retryAfter, truncate(string(peek), 512))
+		p.keys.ReportFailure(r.Context(), route.Key.ID, resp.StatusCode, retryAfter, truncate(string(peek), 512))
 		lastFailure = &attemptFailure{
 			status:     resp.StatusCode,
 			retryAfter: retryAfter,
 			message:    truncate(string(peek), 512),
 		}
-		exclude = append(exclude, key.ID)
+		exclude = append(exclude, route.Key.ID)
 		_ = resp.Body.Close()
 		_ = upstreamConn.Close()
 		p.log.Warn("websocket upstream rejected, retrying with another key",
@@ -123,6 +125,7 @@ func (p *Proxy) serveWebSocket(w http.ResponseWriter, r *http.Request, identity 
 	p.audit.Record(domain.AuditEntry{
 		RequestID:      requestID,
 		ClientKeyID:    &identity.KeyID,
+		ProviderID:     &provider.ID,
 		Method:         r.Method,
 		Path:           r.URL.Path,
 		Model:          model,
@@ -136,12 +139,16 @@ func (p *Proxy) serveWebSocket(w http.ResponseWriter, r *http.Request, identity 
 	httpapi.WriteError(w, status, message)
 }
 
-// dialWebSocketUpstream performs the WebSocket handshake against Gemini with
-// the given upstream key. On a 101 response the returned reader may already
-// contain frame bytes that arrived together with the response headers.
-func (p *Proxy) dialWebSocketUpstream(r *http.Request, key domain.UpstreamKey, source keySource) (net.Conn, *bufio.Reader, *http.Response, error) {
-	secure := p.upstream.Scheme == "https" || p.upstream.Scheme == "wss"
-	port := p.upstream.Port()
+// dialWebSocketUpstream performs the WebSocket handshake against the provider
+// with the given upstream key. On a 101 response the returned reader may
+// already contain frame bytes that arrived together with the headers.
+func (p *Proxy) dialWebSocketUpstream(r *http.Request, route domain.Route, upstreamPath string) (net.Conn, *bufio.Reader, *http.Response, error) {
+	base, err := url.Parse(route.Provider.BaseURL)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("parse provider URL: %w", err)
+	}
+	secure := base.Scheme == "https" || base.Scheme == "wss"
+	port := base.Port()
 	if port == "" {
 		if secure {
 			port = "443"
@@ -149,16 +156,13 @@ func (p *Proxy) dialWebSocketUpstream(r *http.Request, key domain.UpstreamKey, s
 			port = "80"
 		}
 	}
-	address := net.JoinHostPort(p.upstream.Hostname(), port)
+	address := net.JoinHostPort(base.Hostname(), port)
 
 	dialer := &net.Dialer{Timeout: wsHandshakeTimeout}
-	var (
-		conn net.Conn
-		err  error
-	)
+	var conn net.Conn
 	if secure {
 		conn, err = tls.DialWithDialer(dialer, "tcp", address, &tls.Config{
-			ServerName: p.upstream.Hostname(),
+			ServerName: base.Hostname(),
 			MinVersion: tls.VersionTLS12,
 		})
 	} else {
@@ -174,19 +178,21 @@ func (p *Proxy) dialWebSocketUpstream(r *http.Request, key domain.UpstreamKey, s
 	_ = conn.SetDeadline(time.Now().Add(wsHandshakeTimeout))
 
 	query := r.URL.Query()
-	query.Set("key", key.APIKey)
+	query.Del("key")
+	query.Del("api_key")
+	if route.Provider.Kind == domain.ProviderGemini {
+		query.Set("key", route.Key.APIKey)
+	}
 
-	path := r.URL.EscapedPath()
+	path := upstreamPath
 	if path == "" {
 		path = "/"
 	}
-	if base := strings.TrimRight(p.upstream.EscapedPath(), "/"); base != "" {
-		path = base + path
-	}
+	path = strings.TrimRight(route.Provider.PathPrefix, "/") + path
 
 	var handshake strings.Builder
 	fmt.Fprintf(&handshake, "GET %s?%s HTTP/1.1\r\n", path, query.Encode())
-	fmt.Fprintf(&handshake, "Host: %s\r\n", p.upstream.Host)
+	fmt.Fprintf(&handshake, "Host: %s\r\n", base.Host)
 	for name, values := range r.Header {
 		switch {
 		case strings.EqualFold(name, "Host"),
@@ -200,9 +206,11 @@ func (p *Proxy) dialWebSocketUpstream(r *http.Request, key domain.UpstreamKey, s
 			fmt.Fprintf(&handshake, "%s: %s\r\n", name, value)
 		}
 	}
-	fmt.Fprintf(&handshake, "x-goog-api-key: %s\r\n", key.APIKey)
-	if source == keySourceAuthorization {
-		fmt.Fprintf(&handshake, "Authorization: Bearer %s\r\n", key.APIKey)
+	switch route.Provider.Kind {
+	case domain.ProviderOpenAI:
+		fmt.Fprintf(&handshake, "Authorization: Bearer %s\r\n", route.Key.APIKey)
+	default:
+		fmt.Fprintf(&handshake, "x-goog-api-key: %s\r\n", route.Key.APIKey)
 	}
 	handshake.WriteString("\r\n")
 
@@ -211,7 +219,7 @@ func (p *Proxy) dialWebSocketUpstream(r *http.Request, key domain.UpstreamKey, s
 	}
 
 	reader := bufio.NewReader(conn)
-	resp, err := http.ReadResponse(reader, nil)
+	resp, err := http.ReadResponse(reader, r)
 	if err != nil {
 		return fail(fmt.Errorf("read handshake response: %w", err))
 	}
@@ -219,65 +227,20 @@ func (p *Proxy) dialWebSocketUpstream(r *http.Request, key domain.UpstreamKey, s
 	return conn, reader, resp, nil
 }
 
-// finishWebSocket forwards the upstream 101 response to the (already
-// hijacked) client connection and relays bytes in both directions.
-func finishWebSocket(clientConn net.Conn, clientRW *bufio.ReadWriter, upstream net.Conn, upstreamReader *bufio.Reader, resp *http.Response) {
-	_ = clientConn.SetDeadline(time.Time{})
+// finishWebSocket relays bytes in both directions until either side closes.
+func finishWebSocket(client net.Conn, clientRW *bufio.ReadWriter, upstream net.Conn, upstreamReader *bufio.Reader, resp *http.Response) {
+	defer client.Close()
+	defer upstream.Close()
+	defer resp.Body.Close()
 
-	var head strings.Builder
-	head.WriteString("HTTP/1.1 101 Switching Protocols\r\n")
-	for name, values := range resp.Header {
-		if strings.EqualFold(name, "Content-Length") || strings.EqualFold(name, "Transfer-Encoding") {
-			continue
-		}
-		for _, value := range values {
-			fmt.Fprintf(&head, "%s: %s\r\n", name, value)
-		}
-	}
-	head.WriteString("\r\n")
-
-	if _, err := io.WriteString(clientRW, head.String()); err != nil {
-		_ = clientConn.Close()
-		_ = upstream.Close()
-		return
-	}
-	if err := clientRW.Flush(); err != nil {
-		_ = clientConn.Close()
-		_ = upstream.Close()
-		return
-	}
-
-	tunnel(clientConn, clientRW.Reader, upstream, upstreamReader)
-}
-
-// tunnel copies bytes in both directions until both sides are done. When one
-// direction finishes, the other gets a grace period before being closed.
-func tunnel(client net.Conn, clientReader io.Reader, upstream net.Conn, upstreamReader io.Reader) {
-	done := make(chan struct{}, 2)
+	// Anything buffered by the client reader must be sent before relaying.
+	done := make(chan struct{})
 	go func() {
-		_, _ = io.Copy(upstream, clientReader)
-		closeWrite(upstream)
-		done <- struct{}{}
+		defer close(done)
+		_, _ = io.Copy(upstream, clientRW.Reader)
+		_ = upstream.SetReadDeadline(time.Now().Add(wsCloseGrace))
 	}()
-	go func() {
-		_, _ = io.Copy(client, upstreamReader)
-		closeWrite(client)
-		done <- struct{}{}
-	}()
-
+	_, _ = io.Copy(client, upstreamReader)
+	_ = client.SetReadDeadline(time.Now().Add(wsCloseGrace))
 	<-done
-	timer := time.AfterFunc(wsCloseGrace, func() {
-		_ = client.Close()
-		_ = upstream.Close()
-	})
-	<-done
-	timer.Stop()
-	_ = client.Close()
-	_ = upstream.Close()
-}
-
-func closeWrite(conn net.Conn) {
-	if cw, ok := conn.(interface{ CloseWrite() error }); ok {
-		_ = cw.CloseWrite()
-	}
 }

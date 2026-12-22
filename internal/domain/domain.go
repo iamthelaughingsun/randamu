@@ -9,7 +9,7 @@ import (
 )
 
 // User is an account that owns client API keys and may have contributed
-// Gemini API keys to the shared pool.
+// upstream API keys to the shared pool.
 type User struct {
 	ID        uuid.UUID `json:"id"`
 	Email     string    `json:"email"`
@@ -34,41 +34,76 @@ type ClientIdentity struct {
 	UserID uuid.UUID
 }
 
-// GeminiKeyStatus describes the health of a pooled upstream key.
-type GeminiKeyStatus string
+// ProviderKind is the wire protocol of an upstream provider.
+type ProviderKind string
 
 const (
-	GeminiKeyActive   GeminiKeyStatus = "active"
-	GeminiKeyDisabled GeminiKeyStatus = "disabled"
-	GeminiKeyInvalid  GeminiKeyStatus = "invalid"
+	// ProviderGemini is the native Gemini API (x-goog-api-key).
+	ProviderGemini ProviderKind = "gemini"
+	// ProviderOpenAI is any OpenAI-compatible API (Authorization: Bearer):
+	// Groq, OpenRouter, Cloudflare Workers AI, vLLM, ...
+	ProviderOpenAI ProviderKind = "openai"
 )
 
-// GeminiKey is a masked view of a pooled upstream key. The plaintext key is
-// never returned by any API; it is stored encrypted at rest.
-type GeminiKey struct {
-	ID                  uuid.UUID       `json:"id"`
-	OwnerUserID         *uuid.UUID      `json:"owner_user_id,omitempty"`
-	Label               string          `json:"label"`
-	Fingerprint         string          `json:"fingerprint"`
-	Status              GeminiKeyStatus `json:"status"`
-	CooldownUntil       *time.Time      `json:"cooldown_until,omitempty"`
-	LastUsedAt          *time.Time      `json:"last_used_at,omitempty"`
-	LastError           string          `json:"last_error,omitempty"`
-	ConsecutiveFailures int             `json:"consecutive_failures"`
-	TotalRequests       int64           `json:"total_requests"`
-	CreatedAt           time.Time       `json:"created_at"`
+// Provider is one upstream service randamu can route requests to. Keys in
+// the pool always belong to exactly one provider.
+type Provider struct {
+	ID          uuid.UUID    `json:"id"`
+	Name        string       `json:"name"`
+	Kind        ProviderKind `json:"kind"`
+	BaseURL     string       `json:"base_url"`
+	PathPrefix  string       `json:"path_prefix"`
+	Description string       `json:"description"`
+	Enabled     bool         `json:"enabled"`
+	CreatedAt   time.Time    `json:"created_at"`
+	UpdatedAt   time.Time    `json:"updated_at"`
 }
 
-// UpstreamKey is a decrypted Gemini API key ready to be used for a request.
+// UpstreamKeyStatus describes the health of a pooled upstream key.
+type UpstreamKeyStatus string
+
+const (
+	UpstreamKeyActive   UpstreamKeyStatus = "active"
+	UpstreamKeyDisabled UpstreamKeyStatus = "disabled"
+	UpstreamKeyInvalid  UpstreamKeyStatus = "invalid"
+)
+
+// UpstreamKey is a masked view of a pooled upstream key. The plaintext key is
+// never returned by any API; it is stored encrypted at rest.
 type UpstreamKey struct {
-	ID     uuid.UUID
-	APIKey string
+	ID                  uuid.UUID         `json:"id"`
+	ProviderID          uuid.UUID         `json:"provider_id"`
+	OwnerUserID         *uuid.UUID        `json:"owner_user_id,omitempty"`
+	Label               string            `json:"label"`
+	Fingerprint         string            `json:"fingerprint"`
+	Status              UpstreamKeyStatus `json:"status"`
+	CooldownUntil       *time.Time        `json:"cooldown_until,omitempty"`
+	LastUsedAt          *time.Time        `json:"last_used_at,omitempty"`
+	LastError           string            `json:"last_error,omitempty"`
+	ConsecutiveFailures int               `json:"consecutive_failures"`
+	TotalRequests       int64             `json:"total_requests"`
+	CreatedAt           time.Time         `json:"created_at"`
+}
+
+// Key is a decrypted upstream key ready to be used for a request.
+type Key struct {
+	ID         uuid.UUID
+	ProviderID uuid.UUID
+	APIKey     string
+}
+
+// Route is a provider together with a key claimed from its pool: everything
+// the proxy needs to send one attempt upstream.
+type Route struct {
+	Key      Key
+	Provider Provider
 }
 
 // ClaimedKey is what the store atomically hands out when a request picks an
 // upstream key. Ciphertext is decrypted by the pool before use.
 type ClaimedKey struct {
 	ID         uuid.UUID
+	ProviderID uuid.UUID
 	Ciphertext []byte
 }
 
@@ -76,7 +111,8 @@ type ClaimedKey struct {
 type AuditEntry struct {
 	RequestID      string
 	ClientKeyID    *uuid.UUID
-	GeminiKeyID    *uuid.UUID
+	UpstreamKeyID  *uuid.UUID
+	ProviderID     *uuid.UUID
 	Method         string
 	Path           string
 	Model          string
@@ -91,11 +127,11 @@ type AuditEntry struct {
 }
 
 // FileRoute remembers which upstream key created a Files API resource, so
-// subsequent operations on that file hit the same Gemini project.
+// subsequent operations on that file hit the same upstream project.
 type FileRoute struct {
-	FileName    string    `json:"file_name"`
-	GeminiKeyID uuid.UUID `json:"gemini_key_id"`
-	CreatedAt   time.Time `json:"created_at"`
+	FileName      string    `json:"file_name"`
+	UpstreamKeyID uuid.UUID `json:"upstream_key_id"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 // PoolStats is the aggregate health of the upstream key pool.
@@ -109,6 +145,7 @@ type PoolStats struct {
 type Stats struct {
 	Users           int64     `json:"users"`
 	ClientKeys      int64     `json:"client_keys"`
+	Providers       int64     `json:"providers"`
 	Pool            PoolStats `json:"pool"`
 	RequestsLast24h int64     `json:"requests_last_24h"`
 	ErrorsLast24h   int64     `json:"errors_last_24h"`

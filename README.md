@@ -1,26 +1,39 @@
 # randamu
 
-Корпоративный реверс-прокси для Gemini API. Пользователи сдают свои ключи Gemini, получают ключ
-вида `rnd_...` от нашего API и работают только с ним, а randamu распределяет запросы по общему пулу
-ключей, следит за их здоровьем и ведёт аудит.
+Реверс-прокси для LLM API с пулом ключей и провайдерами. Пользователи получают ключ вида
+`rnd_...` от нашего API и работают только с ним, а randamu распределяет запросы по пулу
+ключей выбранного провайдера, следит за их здоровьем и ведёт аудит.
+
+Провайдеры бывают двух видов:
+
+- `gemini` — нативный протокол Gemini (`x-goog-api-key`);
+- `openai` — любой OpenAI-совместимый API (`Authorization: Bearer`): Groq, OpenRouter,
+  Cloudflare Workers AI, локальный vLLM и т.п.
 
 ```
- клиент (Gemini SDK / curl)
-        │  x-goog-api-key: rnd_...
+ клиент (Gemini SDK / OpenAI SDK / curl)
+        │  x-goog-api-key / Authorization: Bearer rnd_...
         ▼
  ┌─────────────────┐   1. аутентификация по SHA-256(key_hash)
- │     randamu     │   2. выбор ключа из пула (LRU + SKIP LOCKED)
- │   (Go, HTTP)    │   3. подмена ключа, retry при 429/401/403/5xx
- └────────┬────────┘   4. стриминг ответа клиенту без буферизации
-          │             5. асинхронный аудит в request_log
-          │  x-goog-api-key: <ключ из пула>
+ │     randamu     │   2. маршрут: /openai/<provider>/... или Gemini
+ │   (Go, HTTP)    │   3. выбор ключа провайдера (LRU + SKIP LOCKED)
+ └────────┬────────┘   4. подмена ключа, retry при 429/401/403/5xx
+          │             5. стриминг ответа клиенту без буферизации
+          │             6. асинхронный аудит в request_log
+          │  ключ из пула провайдера
           ▼
- generativelanguage.googleapis.com     PostgreSQL (users, client_keys,
-                                       gemini_keys, file_routes, request_log)
+ generativelanguage.googleapis.com / api.groq.com / ...   PostgreSQL (users, client_keys,
+                                                          providers, upstream_keys,
+                                                          file_routes, request_log)
 ```
 
 ## Возможности
 
+- Провайдеры как сущность: каждый ключ пула принадлежит провайдеру (`gemini`, `openai`),
+  пул, cooldown-ы и аудит считаются отдельно по провайдеру, Admin API умеет заводить,
+  править и удалять провайдеров и их ключи.
+- OpenAI-совместимый шлюз: `/openai/<provider>/...` проксируется в любой такой API (Groq,
+  OpenRouter, Cloudflare, vLLM) с `Authorization: Bearer` из пула этого провайдера.
 - Прозрачный прокси для всех HTTP-эндпоинтов Gemini API: `generateContent`,
   `streamGenerateContent` (SSE со стримингом в реальном времени), `embedContent`,
   `countTokens`, списки моделей, OpenAI-совместимый `/v1beta/openai/*` и Files API
@@ -70,14 +83,13 @@ go run ./cmd/randamu
 | `RANDAMU_DATABASE_URL` | — | DSN PostgreSQL (обязательно) |
 | `RANDAMU_ADMIN_TOKEN` | — | Bearer-токен Admin API (обязательно) |
 | `RANDAMU_ENCRYPTION_KEY` | — | 32 байта hex/base64 для AES-256-GCM (обязательно) |
-| `RANDAMU_UPSTREAM_BASE` | `https://generativelanguage.googleapis.com` | Базовый URL Gemini |
 | `RANDAMU_LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
 | `RANDAMU_MAX_ATTEMPTS` | `3` | Максимум попыток на запрос |
 | `RANDAMU_MAX_BODY_BYTES` | `512MiB` | Лимит тела запроса |
 | `RANDAMU_SPOOL_MEMORY_BYTES` | `8MiB` | Порог спулинга в память |
 | `RANDAMU_KEY_COOLDOWN` | `60s` | Cooldown ключа после 403/429 |
 | `RANDAMU_KEY_SHORT_COOLDOWN` | `10s` | Cooldown ключа после 5xx |
-| `RANDAMU_UPSTREAM_TIMEOUT` | `10m` | Ожидание заголовков ответа Gemini |
+| `RANDAMU_UPSTREAM_TIMEOUT` | `10m` | Ожидание заголовков ответа апстрима |
 | `RANDAMU_SHUTDOWN_TIMEOUT` | `30s` | Ожидание in-flight запросов |
 | `RANDAMU_RATE_LIMIT_RPM` | `0` | Лимит запросов/мин на клиентский ключ (0 = выкл.) |
 | `RANDAMU_AUDIT_BUFFER` | `4096` | Буфер очереди аудита |
@@ -99,17 +111,25 @@ curl -s -H "$AUTH" -X POST $BASE/admin/v1/users \
 curl -s -H "$AUTH" -X POST $BASE/admin/v1/users/<USER_ID>/client-keys \
   -d '{"name":"laptop"}'
 
-# Ключ Gemini в пул (шифруется перед записью)
-curl -s -H "$AUTH" -X POST $BASE/admin/v1/gemini-keys \
-  -d '{"api_key":"AIza...","label":"team-key","owner_user_id":"<USER_ID>"}'
+# Провайдеры. При старте уже есть gemini; OpenAI-совместимый создаётся так:
+curl -s -H "$AUTH" -X POST $BASE/admin/v1/providers \
+  -d '{"name":"groq","kind":"openai","base_url":"https://api.groq.com","path_prefix":"/openai/v1","description":"Groq"}'
+curl -s -H "$AUTH" $BASE/admin/v1/providers
+curl -s -H "$AUTH" -X PATCH $BASE/admin/v1/providers/<PROVIDER_ID> \
+  -d '{"enabled":false,"base_url":"https://api.groq.com","description":"..."}'
+curl -s -H "$AUTH" -X DELETE $BASE/admin/v1/providers/<PROVIDER_ID>
 
-# Просмотр пула (только fingerprint, никогда не сам ключ)
-curl -s -H "$AUTH" $BASE/admin/v1/gemini-keys
+# Ключ провайдера в пул (шифруется перед записью)
+curl -s -H "$AUTH" -X POST $BASE/admin/v1/upstream-keys \
+  -d '{"provider_id":"<PROVIDER_ID>","api_key":"gsk_...","label":"team-key","owner_user_id":"<USER_ID>"}'
+
+# Просмотр пула (только fingerprint, никогда не сам ключ); ?provider_id= фильтрует
+curl -s -H "$AUTH" $BASE/admin/v1/upstream-keys
 
 # Управление ключом
-curl -s -H "$AUTH" -X POST $BASE/admin/v1/gemini-keys/<ID>/disable
-curl -s -H "$AUTH" -X POST $BASE/admin/v1/gemini-keys/<ID>/enable
-curl -s -H "$AUTH" -X DELETE $BASE/admin/v1/gemini-keys/<ID>
+curl -s -H "$AUTH" -X POST $BASE/admin/v1/upstream-keys/<ID>/disable
+curl -s -H "$AUTH" -X POST $BASE/admin/v1/upstream-keys/<ID>/enable
+curl -s -H "$AUTH" -X DELETE $BASE/admin/v1/upstream-keys/<ID>
 
 # Клиентские ключи и статистика
 curl -s -H "$AUTH" $BASE/admin/v1/client-keys
@@ -119,17 +139,27 @@ curl -s -H "$AUTH" $BASE/admin/v1/stats
 
 ## Использование прокси
 
-Клиент обращается к randamu теми же путями, что и к Gemini, но со своим ключом `rnd_...`:
+Клиент обращается к randamu теми же путями, что и к нативному API провайдера, но со своим
+ключом `rnd_...`. Путь выбирает провайдера: `/openai/<provider>/...` уходит в
+OpenAI-совместимый провайдер с этим именем (префикс отрезается), всё остальное — в Gemini.
 
 ```bash
+# Gemini (нативный протокол)
 curl -s http://localhost:8080/v1beta/models/gemini-2.5-pro:generateContent \
   -H "x-goog-api-key: rnd_..." \
   -H "Content-Type: application/json" \
   -d '{"contents":[{"parts":[{"text":"Привет"}]}]}'
+
+# Groq через OpenAI-совместимый провайдер "groq"
+curl -s http://localhost:8080/openai/groq/chat/completions \
+  -H "Authorization: Bearer rnd_..." \
+  -H "Content-Type: application/json" \
+  -d '{"model":"llama-3.3-70b-versatile","messages":[{"role":"user","content":"Привет"}]}'
 ```
 
-Для SDK достаточно поменять base URL на `http://localhost:8080` и API-ключ на `rnd_...`.
-Поддерживаются оба способа передачи ключа: `x-goog-api-key` и `Authorization: Bearer`.
+Для SDK достаточно поменять base URL на `http://localhost:8080` (Gemini SDK) или на
+`http://localhost:8080/openai/groq` (OpenAI SDK) и API-ключ на `rnd_...`.
+Ключ принимается в `x-goog-api-key`, `Authorization: Bearer`, query-параметрах `key` и `api_key`.
 
 ### Live API (WebSocket)
 
@@ -153,10 +183,10 @@ asyncio.run(main())
 
 ## Как выбирается ключ
 
-1. Запрос атомарно «забирает» здоровый ключ: `status='active'`, cooldown истёк, ключ не
-   исключён, сортировка по `last_used_at` (LRU) и числу ошибок.
+1. Запрос атомарно «забирает» здоровый ключ нужного провайдера: `status='active'`, cooldown истёк,
+   ключ не исключён, сортировка по `last_used_at` (LRU) и числу ошибок.
 2. При 429 ключ уходит в cooldown (не меньше `RANDAMU_KEY_COOLDOWN`, но с учётом
-   `Retry-After`/`retryDelay` от Google). При 401 ключ помечается `invalid`. При 5xx —
+   `Retry-After`/`retryDelay` от апстрима). При 401 ключ помечается `invalid`. При 5xx —
    короткий cooldown. При 403/429/4xx/5xx запрос повторяется с другим ключом до
    `RANDAMU_MAX_ATTEMPTS`.
 3. Ошибки 400/404 не считаются виной ключа и не влияют на пул.
@@ -164,7 +194,7 @@ asyncio.run(main())
 
 ## Security notes
 
-- Ключи Gemini шифруются AES-256-GCM до записи в БД; `RANDAMU_ENCRYPTION_KEY` живёт только в
+- Ключи провайдеров шифруются AES-256-GCM до записи в БД; `RANDAMU_ENCRYPTION_KEY` живёт только в
   окружении. Храните его в секрет-менеджере, а не в git.
 - Клиентские ключи `rnd_...` не хранятся в открытом виде: только SHA-256.
 - Admin API защищён отдельным токеном; сравнение токенов constant-time.
@@ -205,8 +235,9 @@ internal/config/      конфигурация из окружения
 internal/db/          пул PostgreSQL и встроенные миграции
 internal/domain/      общие типы
 internal/httpapi/     middleware, JSON-хелперы, rate limiter
-internal/pool/        пул ключей Gemini: выбор, cooldown, sticky-файлы
+internal/pool/        пул ключей провайдера: выбор, cooldown, sticky-файлы
 internal/proxy/       реверс-прокси: спулинг тела, retry, стриминг, WebSocket-туннель
+internal/registry/    маршрутизация пути запроса на провайдера (кэш на несколько секунд)
 internal/store/       слой PostgreSQL
 internal/e2e/         интеграционные тесты (нужна реальная БД)
 ```

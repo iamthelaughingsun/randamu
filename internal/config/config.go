@@ -21,7 +21,6 @@ type Config struct {
 	DatabaseURL      string
 	AdminToken       string
 	EncryptionKey    []byte
-	UpstreamBase     string
 	LogLevel         slog.Level
 	MaxAttempts      int
 	MaxBodyBytes     int64
@@ -32,6 +31,8 @@ type Config struct {
 	ShutdownTimeout  time.Duration
 	RateLimitRPM     int
 	AuditBuffer      int
+	// ProviderCacheTTL bounds how stale the provider routing table may be.
+	ProviderCacheTTL time.Duration
 }
 
 // Load reads configuration from the environment. Malformed values are an
@@ -41,7 +42,6 @@ func Load() (Config, error) {
 		Addr:             env("RANDAMU_ADDR", ":8080"),
 		DatabaseURL:      os.Getenv("RANDAMU_DATABASE_URL"),
 		AdminToken:       os.Getenv("RANDAMU_ADMIN_TOKEN"),
-		UpstreamBase:     env("RANDAMU_UPSTREAM_BASE", "https://generativelanguage.googleapis.com"),
 		MaxAttempts:      3,
 		MaxBodyBytes:     512 << 20, // 512 MiB
 		SpoolMemory:      8 << 20,   // 8 MiB
@@ -51,6 +51,7 @@ func Load() (Config, error) {
 		ShutdownTimeout:  30 * time.Second,
 		RateLimitRPM:     0,
 		AuditBuffer:      4096,
+		ProviderCacheTTL: 10 * time.Second,
 	}
 
 	rawKey := os.Getenv("RANDAMU_ENCRYPTION_KEY")
@@ -120,9 +121,6 @@ func (c Config) Validate() error {
 	}
 	if len(c.EncryptionKey) != secrets.KeySize {
 		errs = append(errs, fmt.Errorf("RANDAMU_ENCRYPTION_KEY is required and must decode to %d bytes", secrets.KeySize))
-	}
-	if c.UpstreamBase == "" {
-		errs = append(errs, errors.New("RANDAMU_UPSTREAM_BASE must not be empty"))
 	}
 	return errors.Join(errs...)
 }

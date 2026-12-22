@@ -21,41 +21,51 @@ type failureRecord struct {
 }
 
 type fakeStore struct {
-	claimed     domain.ClaimedKey
-	claimErr    error
-	byID        domain.ClaimedKey
-	byIDErr     error
-	lastExclude []uuid.UUID
-	successes   []uuid.UUID
-	failures    []failureRecord
-	invalids    []uuid.UUID
-	routes      map[string]domain.FileRoute
-	remembered  map[string]uuid.UUID
-	forgotten   []string
+	claimed      domain.ClaimedKey
+	claimErr     error
+	providerSeen uuid.UUID
+	byID         domain.ClaimedKey
+	byIDErr      error
+	lastExclude  []uuid.UUID
+	successes    []uuid.UUID
+	failures     []failureRecord
+	invalids     []uuid.UUID
+	providers    map[uuid.UUID]domain.Provider
+	routes       map[string]domain.FileRoute
+	remembered   map[string]uuid.UUID
+	forgotten    []string
 }
 
-func (f *fakeStore) ClaimGeminiKey(_ context.Context, exclude []uuid.UUID) (domain.ClaimedKey, error) {
+func (f *fakeStore) ClaimKey(_ context.Context, providerID uuid.UUID, exclude []uuid.UUID) (domain.ClaimedKey, error) {
+	f.providerSeen = providerID
 	f.lastExclude = exclude
 	return f.claimed, f.claimErr
 }
 
-func (f *fakeStore) ClaimGeminiKeyByID(_ context.Context, _ uuid.UUID) (domain.ClaimedKey, error) {
+func (f *fakeStore) ClaimKeyByID(_ context.Context, _ uuid.UUID) (domain.ClaimedKey, error) {
 	return f.byID, f.byIDErr
 }
 
-func (f *fakeStore) MarkGeminiKeySuccess(_ context.Context, id uuid.UUID) error {
+func (f *fakeStore) MarkKeySuccess(_ context.Context, id uuid.UUID) error {
 	f.successes = append(f.successes, id)
 	return nil
 }
 
-func (f *fakeStore) MarkGeminiKeyFailure(_ context.Context, id uuid.UUID, until time.Time, message string) error {
+func (f *fakeStore) MarkKeyFailure(_ context.Context, id uuid.UUID, until time.Time, message string) error {
 	f.failures = append(f.failures, failureRecord{id: id, until: until, message: message})
 	return nil
 }
 
-func (f *fakeStore) MarkGeminiKeyInvalid(_ context.Context, id uuid.UUID, _ string) error {
+func (f *fakeStore) MarkKeyInvalid(_ context.Context, id uuid.UUID, _ string) error {
 	f.invalids = append(f.invalids, id)
 	return nil
+}
+
+func (f *fakeStore) GetProvider(_ context.Context, id uuid.UUID) (domain.Provider, error) {
+	if p, ok := f.providers[id]; ok {
+		return p, nil
+	}
+	return domain.Provider{}, store.ErrNotFound
 }
 
 func (f *fakeStore) FileRoute(_ context.Context, name string) (domain.FileRoute, error) {
@@ -96,18 +106,25 @@ func encrypted(t *testing.T, box *secrets.Box, key string) []byte {
 	return ct
 }
 
-func TestAcquireDecryptsKey(t *testing.T) {
+func TestAcquireDecryptsKeyForProvider(t *testing.T) {
 	box := testBox(t)
-	id := uuid.New()
-	fs := &fakeStore{claimed: domain.ClaimedKey{ID: id, Ciphertext: encrypted(t, box, "gemini-key-1")}}
+	id, providerID := uuid.New(), uuid.New()
+	provider := domain.Provider{ID: providerID, Name: "groq", Kind: domain.ProviderOpenAI}
+	fs := &fakeStore{claimed: domain.ClaimedKey{ID: id, ProviderID: providerID, Ciphertext: encrypted(t, box, "groq-key-1")}}
 	p := New(fs, box, nil, 0, 0)
 
-	key, err := p.Acquire(context.Background(), nil)
+	route, err := p.Acquire(context.Background(), provider, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if key.ID != id || key.APIKey != "gemini-key-1" {
-		t.Fatalf("got %+v", key)
+	if route.Key.ID != id || route.Key.APIKey != "groq-key-1" || route.Key.ProviderID != providerID {
+		t.Fatalf("got %+v", route)
+	}
+	if route.Provider.Name != "groq" || route.Provider.Kind != domain.ProviderOpenAI {
+		t.Fatalf("provider = %+v", route.Provider)
+	}
+	if fs.providerSeen != providerID {
+		t.Fatalf("claim was not scoped to the provider: %v", fs.providerSeen)
 	}
 }
 
@@ -115,7 +132,7 @@ func TestAcquireNoKeys(t *testing.T) {
 	box := testBox(t)
 	fs := &fakeStore{claimErr: store.ErrNotFound}
 	p := New(fs, box, nil, 0, 0)
-	if _, err := p.Acquire(context.Background(), nil); !errors.Is(err, ErrNoKeys) {
+	if _, err := p.Acquire(context.Background(), domain.Provider{ID: uuid.New()}, nil); !errors.Is(err, ErrNoKeys) {
 		t.Fatalf("err = %v, want ErrNoKeys", err)
 	}
 }
@@ -125,7 +142,7 @@ func TestAcquirePassesExclusions(t *testing.T) {
 	id1, id2 := uuid.New(), uuid.New()
 	fs := &fakeStore{claimed: domain.ClaimedKey{ID: uuid.New(), Ciphertext: encrypted(t, box, "k")}}
 	p := New(fs, box, nil, 0, 0)
-	if _, err := p.Acquire(context.Background(), []uuid.UUID{id1, id2}); err != nil {
+	if _, err := p.Acquire(context.Background(), domain.Provider{ID: uuid.New()}, []uuid.UUID{id1, id2}); err != nil {
 		t.Fatal(err)
 	}
 	if len(fs.lastExclude) != 2 || fs.lastExclude[0] != id1 || fs.lastExclude[1] != id2 {
@@ -138,7 +155,7 @@ func TestAcquireUndecryptableKeyIsInvalidated(t *testing.T) {
 	id := uuid.New()
 	fs := &fakeStore{claimed: domain.ClaimedKey{ID: id, Ciphertext: []byte("garbage")}}
 	p := New(fs, box, nil, 0, 0)
-	if _, err := p.Acquire(context.Background(), nil); err == nil {
+	if _, err := p.Acquire(context.Background(), domain.Provider{ID: uuid.New()}, nil); err == nil {
 		t.Fatal("expected error")
 	}
 	if len(fs.invalids) != 1 || fs.invalids[0] != id {
@@ -226,16 +243,17 @@ func TestReportSuccess(t *testing.T) {
 
 func TestStickyKey(t *testing.T) {
 	box := testBox(t)
-	id := uuid.New()
+	id, providerID := uuid.New(), uuid.New()
 	fs := &fakeStore{
-		routes: map[string]domain.FileRoute{"files/abc": {FileName: "files/abc", GeminiKeyID: id}},
-		byID:   domain.ClaimedKey{ID: id, Ciphertext: encrypted(t, box, "sticky-key")},
+		routes:    map[string]domain.FileRoute{"files/abc": {FileName: "files/abc", UpstreamKeyID: id}},
+		byID:      domain.ClaimedKey{ID: id, ProviderID: providerID, Ciphertext: encrypted(t, box, "sticky-key")},
+		providers: map[uuid.UUID]domain.Provider{providerID: {ID: providerID, Name: "gemini", Kind: domain.ProviderGemini}},
 	}
 	p := New(fs, box, nil, 0, 0)
 
-	key, ok := p.StickyKey(context.Background(), "files/abc")
-	if !ok || key.ID != id || key.APIKey != "sticky-key" {
-		t.Fatalf("got %+v ok=%v", key, ok)
+	route, ok := p.StickyKey(context.Background(), "files/abc")
+	if !ok || route.Key.ID != id || route.Key.APIKey != "sticky-key" || route.Provider.ID != providerID {
+		t.Fatalf("got %+v ok=%v", route, ok)
 	}
 
 	if _, ok := p.StickyKey(context.Background(), "files/unknown"); ok {
@@ -246,7 +264,7 @@ func TestStickyKey(t *testing.T) {
 func TestStickyKeyFallsBackWhenUnhealthy(t *testing.T) {
 	box := testBox(t)
 	fs := &fakeStore{
-		routes:  map[string]domain.FileRoute{"files/abc": {FileName: "files/abc", GeminiKeyID: uuid.New()}},
+		routes:  map[string]domain.FileRoute{"files/abc": {FileName: "files/abc", UpstreamKeyID: uuid.New()}},
 		byIDErr: store.ErrNotFound,
 	}
 	p := New(fs, box, nil, 0, 0)

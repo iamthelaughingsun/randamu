@@ -1,5 +1,5 @@
-// Package admin implements the administrative HTTP API: user and key
-// management plus pool statistics. It is protected by a static admin token.
+// Package admin implements the administrative HTTP API: provider, user and
+// key management plus pool statistics. It is protected by a static admin token.
 package admin
 
 import (
@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"strings"
 
 	"github.com/google/uuid"
@@ -24,15 +25,26 @@ import (
 
 // Store is the persistence dependency of the admin API.
 type Store interface {
+	CreateProvider(ctx context.Context, name string, kind domain.ProviderKind,
+		baseURL, pathPrefix, description string) (domain.Provider, error)
+	ListProviders(ctx context.Context) ([]domain.Provider, error)
+	GetProvider(ctx context.Context, id uuid.UUID) (domain.Provider, error)
+	UpdateProvider(ctx context.Context, id uuid.UUID,
+		baseURL, pathPrefix, description *string, enabled *bool) (domain.Provider, error)
+	DeleteProvider(ctx context.Context, id uuid.UUID) error
+
 	CreateUser(ctx context.Context, email, name string) (domain.User, error)
 	ListUsers(ctx context.Context) ([]domain.User, error)
 	CreateClientKey(ctx context.Context, userID uuid.UUID, name string, keyHash []byte, prefix string) (domain.ClientKey, error)
 	ListClientKeys(ctx context.Context) ([]domain.ClientKey, error)
 	RevokeClientKey(ctx context.Context, id uuid.UUID) error
-	CreateGeminiKey(ctx context.Context, owner *uuid.UUID, label string, ciphertext []byte, fingerprint string) (domain.GeminiKey, error)
-	ListGeminiKeys(ctx context.Context) ([]domain.GeminiKey, error)
-	SetGeminiKeyStatus(ctx context.Context, id uuid.UUID, status domain.GeminiKeyStatus) error
-	DeleteGeminiKey(ctx context.Context, id uuid.UUID) error
+
+	CreateUpstreamKey(ctx context.Context, providerID uuid.UUID, owner *uuid.UUID,
+		label string, ciphertext []byte, fingerprint string) (domain.UpstreamKey, error)
+	ListUpstreamKeys(ctx context.Context, providerID *uuid.UUID) ([]domain.UpstreamKey, error)
+	SetUpstreamKeyStatus(ctx context.Context, id uuid.UUID, status domain.UpstreamKeyStatus) error
+	DeleteUpstreamKey(ctx context.Context, id uuid.UUID) error
+
 	Stats(ctx context.Context) (domain.Stats, error)
 }
 
@@ -52,16 +64,24 @@ func New(st Store, box *secrets.Box, adminToken string, log *slog.Logger) *Handl
 	}
 	h := &Handler{store: st, box: box, token: adminToken, log: log, mux: http.NewServeMux()}
 
+	h.mux.HandleFunc("GET /admin/v1/providers", h.listProviders)
+	h.mux.HandleFunc("POST /admin/v1/providers", h.createProvider)
+	h.mux.HandleFunc("GET /admin/v1/providers/{id}", h.getProvider)
+	h.mux.HandleFunc("PATCH /admin/v1/providers/{id}", h.updateProvider)
+	h.mux.HandleFunc("DELETE /admin/v1/providers/{id}", h.deleteProvider)
+
 	h.mux.HandleFunc("GET /admin/v1/users", h.listUsers)
 	h.mux.HandleFunc("POST /admin/v1/users", h.createUser)
 	h.mux.HandleFunc("POST /admin/v1/users/{id}/client-keys", h.createClientKey)
 	h.mux.HandleFunc("GET /admin/v1/client-keys", h.listClientKeys)
 	h.mux.HandleFunc("DELETE /admin/v1/client-keys/{id}", h.revokeClientKey)
-	h.mux.HandleFunc("GET /admin/v1/gemini-keys", h.listGeminiKeys)
-	h.mux.HandleFunc("POST /admin/v1/gemini-keys", h.createGeminiKey)
-	h.mux.HandleFunc("POST /admin/v1/gemini-keys/{id}/enable", h.enableGeminiKey)
-	h.mux.HandleFunc("POST /admin/v1/gemini-keys/{id}/disable", h.disableGeminiKey)
-	h.mux.HandleFunc("DELETE /admin/v1/gemini-keys/{id}", h.deleteGeminiKey)
+
+	h.mux.HandleFunc("GET /admin/v1/upstream-keys", h.listUpstreamKeys)
+	h.mux.HandleFunc("POST /admin/v1/upstream-keys", h.createUpstreamKey)
+	h.mux.HandleFunc("POST /admin/v1/upstream-keys/{id}/enable", h.enableUpstreamKey)
+	h.mux.HandleFunc("POST /admin/v1/upstream-keys/{id}/disable", h.disableUpstreamKey)
+	h.mux.HandleFunc("DELETE /admin/v1/upstream-keys/{id}", h.deleteUpstreamKey)
+
 	h.mux.HandleFunc("GET /admin/v1/stats", h.stats)
 	return h
 }
@@ -80,6 +100,163 @@ func tokenEqual(got, want string) bool {
 	a, b := sha256.Sum256([]byte(got)), sha256.Sum256([]byte(want))
 	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
+
+// --- providers ---
+
+func (h *Handler) listProviders(w http.ResponseWriter, r *http.Request) {
+	providers, err := h.store.ListProviders(r.Context())
+	if err != nil {
+		h.internal(w, "list providers", err)
+		return
+	}
+	httpapi.WriteJSON(w, http.StatusOK, providers)
+}
+
+func (h *Handler) getProvider(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.pathID(w, r)
+	if !ok {
+		return
+	}
+	provider, err := h.store.GetProvider(r.Context(), id)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		httpapi.WriteError(w, http.StatusNotFound, "provider not found")
+	case err != nil:
+		h.internal(w, "get provider", err)
+	default:
+		httpapi.WriteJSON(w, http.StatusOK, provider)
+	}
+}
+
+func (h *Handler) createProvider(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name        string `json:"name"`
+		Kind        string `json:"kind"`
+		BaseURL     string `json:"base_url"`
+		PathPrefix  string `json:"path_prefix"`
+		Description string `json:"description"`
+	}
+	if err := httpapi.ReadJSON(w, r, &body); err != nil {
+		httpapi.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	body.Name = strings.TrimSpace(body.Name)
+	if body.Name == "" {
+		httpapi.WriteError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	kind := domain.ProviderKind(strings.TrimSpace(body.Kind))
+	if kind != domain.ProviderGemini && kind != domain.ProviderOpenAI {
+		httpapi.WriteError(w, http.StatusBadRequest, "kind must be gemini or openai")
+		return
+	}
+	baseURL, prefix, err := normalizeProviderURL(body.BaseURL, body.PathPrefix)
+	if err != nil {
+		httpapi.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	provider, err := h.store.CreateProvider(r.Context(), body.Name, kind,
+		baseURL, prefix, strings.TrimSpace(body.Description))
+	switch {
+	case errors.Is(err, store.ErrConflict):
+		httpapi.WriteError(w, http.StatusConflict, "a provider with this name already exists")
+	case err != nil:
+		h.internal(w, "create provider", err)
+	default:
+		h.log.Info("provider created", "provider", provider.Name, "kind", provider.Kind)
+		httpapi.WriteJSON(w, http.StatusCreated, provider)
+	}
+}
+
+func (h *Handler) updateProvider(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.pathID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		BaseURL     *string `json:"base_url"`
+		PathPrefix  *string `json:"path_prefix"`
+		Description *string `json:"description"`
+		Enabled     *bool   `json:"enabled"`
+	}
+	if err := httpapi.ReadJSON(w, r, &body); err != nil {
+		httpapi.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.BaseURL != nil || body.PathPrefix != nil {
+		current, err := h.store.GetProvider(r.Context(), id)
+		if err != nil {
+			h.providerError(w, err)
+			return
+		}
+		rawURL, rawPrefix := current.BaseURL, current.PathPrefix
+		if body.BaseURL != nil {
+			rawURL = *body.BaseURL
+		}
+		if body.PathPrefix != nil {
+			rawPrefix = *body.PathPrefix
+		}
+		baseURL, prefix, err := normalizeProviderURL(rawURL, rawPrefix)
+		if err != nil {
+			httpapi.WriteError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		body.BaseURL, body.PathPrefix = &baseURL, &prefix
+	}
+	if body.Description != nil {
+		trimmed := strings.TrimSpace(*body.Description)
+		body.Description = &trimmed
+	}
+	provider, err := h.store.UpdateProvider(r.Context(), id,
+		body.BaseURL, body.PathPrefix, body.Description, body.Enabled)
+	if err != nil {
+		h.providerError(w, err)
+		return
+	}
+	httpapi.WriteJSON(w, http.StatusOK, provider)
+}
+
+func (h *Handler) deleteProvider(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.pathID(w, r)
+	if !ok {
+		return
+	}
+	switch err := h.store.DeleteProvider(r.Context(), id); {
+	case errors.Is(err, store.ErrNotFound):
+		httpapi.WriteError(w, http.StatusNotFound, "provider not found")
+	case err != nil:
+		h.internal(w, "delete provider", err)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (h *Handler) providerError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		httpapi.WriteError(w, http.StatusNotFound, "provider not found")
+	case errors.Is(err, store.ErrConflict):
+		httpapi.WriteError(w, http.StatusConflict, "a provider with this name already exists")
+	default:
+		h.internal(w, "provider", err)
+	}
+}
+
+// normalizeProviderURL validates the base URL and normalizes the path prefix.
+func normalizeProviderURL(rawURL, rawPrefix string) (string, string, error) {
+	rawURL = strings.TrimSpace(rawURL)
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", "", errors.New("base_url must be an http(s) URL with a host")
+	}
+	prefix := strings.TrimSpace(rawPrefix)
+	if prefix != "" && !strings.HasPrefix(prefix, "/") {
+		prefix = "/" + prefix
+	}
+	return strings.TrimRight(rawURL, "/"), strings.TrimRight(prefix, "/"), nil
+}
+
+// --- users and client keys ---
 
 func (h *Handler) listUsers(w http.ResponseWriter, r *http.Request) {
 	users, err := h.store.ListUsers(r.Context())
@@ -174,23 +351,40 @@ func (h *Handler) revokeClientKey(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handler) listGeminiKeys(w http.ResponseWriter, r *http.Request) {
-	keys, err := h.store.ListGeminiKeys(r.Context())
+// --- upstream keys ---
+
+func (h *Handler) listUpstreamKeys(w http.ResponseWriter, r *http.Request) {
+	var providerID *uuid.UUID
+	if raw := strings.TrimSpace(r.URL.Query().Get("provider_id")); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			httpapi.WriteError(w, http.StatusBadRequest, "provider_id must be a UUID")
+			return
+		}
+		providerID = &id
+	}
+	keys, err := h.store.ListUpstreamKeys(r.Context(), providerID)
 	if err != nil {
-		h.internal(w, "list gemini keys", err)
+		h.internal(w, "list upstream keys", err)
 		return
 	}
 	httpapi.WriteJSON(w, http.StatusOK, keys)
 }
 
-func (h *Handler) createGeminiKey(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) createUpstreamKey(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		ProviderID  string `json:"provider_id"`
 		APIKey      string `json:"api_key"`
 		Label       string `json:"label"`
 		OwnerUserID string `json:"owner_user_id"`
 	}
 	if err := httpapi.ReadJSON(w, r, &body); err != nil {
 		httpapi.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	providerID, err := uuid.Parse(strings.TrimSpace(body.ProviderID))
+	if err != nil {
+		httpapi.WriteError(w, http.StatusBadRequest, "provider_id is required and must be a UUID")
 		return
 	}
 	apiKey := strings.TrimSpace(body.APIKey)
@@ -210,60 +404,61 @@ func (h *Handler) createGeminiKey(w http.ResponseWriter, r *http.Request) {
 
 	ciphertext, err := h.box.Encrypt([]byte(apiKey))
 	if err != nil {
-		h.internal(w, "encrypt gemini key", err)
+		h.internal(w, "encrypt upstream key", err)
 		return
 	}
 	fingerprint := hex.EncodeToString(authkey.Hash(apiKey))
 
-	key, err := h.store.CreateGeminiKey(r.Context(), owner, strings.TrimSpace(body.Label), ciphertext, fingerprint)
+	key, err := h.store.CreateUpstreamKey(r.Context(), providerID, owner,
+		strings.TrimSpace(body.Label), ciphertext, fingerprint)
 	switch {
 	case errors.Is(err, store.ErrConflict):
-		httpapi.WriteError(w, http.StatusConflict, "this Gemini key is already in the pool")
+		httpapi.WriteError(w, http.StatusConflict, "this key is already configured for the provider")
 	case errors.Is(err, store.ErrNotFound):
-		httpapi.WriteError(w, http.StatusNotFound, "owner user not found")
+		httpapi.WriteError(w, http.StatusNotFound, "provider or owner user not found")
 	case err != nil:
-		h.internal(w, "create gemini key", err)
+		h.internal(w, "create upstream key", err)
 	default:
-		h.log.Info("gemini key added to pool", "key_id", key.ID, "owner", owner)
+		h.log.Info("upstream key added to pool", "key_id", key.ID, "provider_id", providerID)
 		httpapi.WriteJSON(w, http.StatusCreated, key)
 	}
 }
 
-func (h *Handler) enableGeminiKey(w http.ResponseWriter, r *http.Request) {
-	h.setGeminiKeyStatus(w, r, domain.GeminiKeyActive)
+func (h *Handler) enableUpstreamKey(w http.ResponseWriter, r *http.Request) {
+	h.setUpstreamKeyStatus(w, r, domain.UpstreamKeyActive)
 }
 
-func (h *Handler) disableGeminiKey(w http.ResponseWriter, r *http.Request) {
-	h.setGeminiKeyStatus(w, r, domain.GeminiKeyDisabled)
+func (h *Handler) disableUpstreamKey(w http.ResponseWriter, r *http.Request) {
+	h.setUpstreamKeyStatus(w, r, domain.UpstreamKeyDisabled)
 }
 
-func (h *Handler) setGeminiKeyStatus(w http.ResponseWriter, r *http.Request, status domain.GeminiKeyStatus) {
+func (h *Handler) setUpstreamKeyStatus(w http.ResponseWriter, r *http.Request, status domain.UpstreamKeyStatus) {
 	id, ok := h.pathID(w, r)
 	if !ok {
 		return
 	}
-	err := h.store.SetGeminiKeyStatus(r.Context(), id, status)
+	err := h.store.SetUpstreamKeyStatus(r.Context(), id, status)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		httpapi.WriteError(w, http.StatusNotFound, "Gemini key not found")
+		httpapi.WriteError(w, http.StatusNotFound, "upstream key not found")
 	case err != nil:
-		h.internal(w, "set gemini key status", err)
+		h.internal(w, "set upstream key status", err)
 	default:
 		httpapi.WriteJSON(w, http.StatusOK, map[string]string{"status": string(status)})
 	}
 }
 
-func (h *Handler) deleteGeminiKey(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) deleteUpstreamKey(w http.ResponseWriter, r *http.Request) {
 	id, ok := h.pathID(w, r)
 	if !ok {
 		return
 	}
-	err := h.store.DeleteGeminiKey(r.Context(), id)
+	err := h.store.DeleteUpstreamKey(r.Context(), id)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		httpapi.WriteError(w, http.StatusNotFound, "Gemini key not found")
+		httpapi.WriteError(w, http.StatusNotFound, "upstream key not found")
 	case err != nil:
-		h.internal(w, "delete gemini key", err)
+		h.internal(w, "delete upstream key", err)
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}

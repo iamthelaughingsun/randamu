@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"slices"
 	"sort"
@@ -29,6 +28,7 @@ import (
 	"randamu/internal/domain"
 	"randamu/internal/pool"
 	"randamu/internal/proxy"
+	"randamu/internal/registry"
 	"randamu/internal/secrets"
 	"randamu/internal/store"
 )
@@ -63,6 +63,9 @@ func TestE2E(t *testing.T) {
 	t.Run("Files API stays on the uploading key", func(t *testing.T) {
 		testFilesStickiness(t, dbPool, box)
 	})
+	t.Run("providers are isolated and OpenAI keys use bearer auth", func(t *testing.T) {
+		testProviderIsolation(t, dbPool, box)
+	})
 }
 
 func testLogger() *slog.Logger {
@@ -72,7 +75,13 @@ func testLogger() *slog.Logger {
 func truncate(t *testing.T, dbPool *pgxpool.Pool) {
 	t.Helper()
 	_, err := dbPool.Exec(context.Background(),
-		`TRUNCATE request_log, file_routes, gemini_keys, client_keys, users RESTART IDENTITY CASCADE`)
+		`TRUNCATE request_log, file_routes, upstream_keys, client_keys, users RESTART IDENTITY CASCADE
+		 `)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Providers set up by the tests (the seeded gemini provider stays).
+	_, err = dbPool.Exec(context.Background(), `DELETE FROM providers WHERE name <> 'gemini'`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,10 +129,26 @@ func adminJSON(t *testing.T, srv *httptest.Server, method, path, body string, ou
 	}
 }
 
-// createFixture creates a user, one client key and the given Gemini keys via
-// the admin API.
-func createFixture(t *testing.T, adminSrv *httptest.Server, geminiKeys ...string) (uuid.UUID, string) {
+// geminiProviderID is the seeded provider from migration 002.
+func geminiProviderID(t *testing.T, srv *httptest.Server) uuid.UUID {
 	t.Helper()
+	var providers []domain.Provider
+	adminJSON(t, srv, http.MethodGet, "/admin/v1/providers", "", &providers)
+	for _, p := range providers {
+		if p.Name == "gemini" {
+			return p.ID
+		}
+	}
+	t.Fatal("seeded gemini provider missing")
+	return uuid.Nil
+}
+
+// createFixture creates a user, one client key and the given upstream keys on
+// the gemini provider via the admin API.
+func createFixture(t *testing.T, adminSrv *httptest.Server, upstreamKeys ...string) (uuid.UUID, string) {
+	t.Helper()
+	providerID := geminiProviderID(t, adminSrv)
+
 	var user domain.User
 	adminJSON(t, adminSrv, http.MethodPost, "/admin/v1/users",
 		`{"email":"e2e@example.com","name":"E2E"}`, &user)
@@ -138,18 +163,18 @@ func createFixture(t *testing.T, adminSrv *httptest.Server, geminiKeys ...string
 		t.Fatalf("client key %q does not look like a randamu key", created.Key)
 	}
 
-	for _, key := range geminiKeys {
-		var gemini domain.GeminiKey
-		adminJSON(t, adminSrv, http.MethodPost, "/admin/v1/gemini-keys",
-			fmt.Sprintf(`{"api_key":%q,"label":"test"}`, key), &gemini)
+	for _, key := range upstreamKeys {
+		var stored domain.UpstreamKey
+		adminJSON(t, adminSrv, http.MethodPost, "/admin/v1/upstream-keys",
+			fmt.Sprintf(`{"provider_id":%q,"api_key":%q,"label":"test"}`, providerID, key), &stored)
 	}
 	return user.ID, created.Key
 }
 
-// newProxyServer wires the real pool, audit writer and proxy against a fake
-// upstream. The returned shutdown function stops the server and flushes the
-// audit log; it is safe to call more than once.
-func newProxyServer(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box, upstreamURL *url.URL) (string, func()) {
+// newProxyServer wires the real registry, pool, audit writer and proxy against
+// a fake upstream. The returned shutdown function stops the server and flushes
+// the audit log; it is safe to call more than once.
+func newProxyServer(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) (string, func()) {
 	t.Helper()
 	st := store.New(dbPool)
 	keyPool := pool.New(st, box, testLogger(), time.Minute, 5*time.Second)
@@ -157,9 +182,9 @@ func newProxyServer(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box, upstre
 	go auditWriter.Run()
 
 	p, err := proxy.New(proxy.Deps{
-		Upstream:         upstreamURL,
 		Auth:             st,
 		Keys:             keyPool,
+		Router:           registry.New(st, time.Second),
 		Audit:            auditWriter,
 		Log:              testLogger(),
 		MaxAttempts:      3,
@@ -209,17 +234,17 @@ func testAdminDistributionAndAudit(t *testing.T, dbPool *pgxpool.Pool, box *secr
 	adminSrv := newAdminServer(t, dbPool, box)
 	_, clientKey := createFixture(t, adminSrv, "gemini-key-A", "gemini-key-B")
 
-	// The admin API must never reveal the plaintext Gemini keys.
-	status, data := adminCall(t, adminSrv, http.MethodGet, "/admin/v1/gemini-keys", "")
+	// The admin API must never reveal plaintext upstream keys.
+	status, data := adminCall(t, adminSrv, http.MethodGet, "/admin/v1/upstream-keys", "")
 	if status != http.StatusOK {
-		t.Fatalf("list gemini keys: status %d, body %s", status, data)
+		t.Fatalf("list upstream keys: status %d, body %s", status, data)
 	}
 	if strings.Contains(string(data), "gemini-key-") {
-		t.Fatalf("admin API leaked a Gemini key: %s", data)
+		t.Fatalf("admin API leaked an upstream key: %s", data)
 	}
 
 	// Keys are encrypted at rest.
-	rows, err := dbPool.Query(context.Background(), `SELECT key_ciphertext FROM gemini_keys`)
+	rows, err := dbPool.Query(context.Background(), `SELECT key_ciphertext FROM upstream_keys`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,12 +283,16 @@ func testAdminDistributionAndAudit(t *testing.T, dbPool *pgxpool.Pool, box *secr
 		io.WriteString(w, `{"usageMetadata":{"promptTokenCount":3,"totalTokenCount":5}}`)
 	}))
 	defer upstreamSrv.Close()
-	upstreamURL, err := url.Parse(upstreamSrv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	proxyURL, shutdown := newProxyServer(t, dbPool, box, upstreamURL)
+	// Point the gemini provider at the fake upstream.
+	adminJSON(t, adminSrv, http.MethodPatch, "/admin/v1/providers/"+geminiProviderID(t, adminSrv).String(),
+		fmt.Sprintf(`{"base_url":%q}`, upstreamSrv.URL), nil)
+	t.Cleanup(func() {
+		_, _ = dbPool.Exec(context.Background(),
+			`UPDATE providers SET base_url = 'https://generativelanguage.googleapis.com' WHERE name = 'gemini'`)
+	})
+
+	proxyURL, shutdown := newProxyServer(t, dbPool, box)
 	for range 2 {
 		status, body := proxyCall(t, proxyURL, http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", clientKey, `{"contents":[]}`)
 		if status != http.StatusOK {
@@ -273,7 +302,6 @@ func testAdminDistributionAndAudit(t *testing.T, dbPool *pgxpool.Pool, box *secr
 	shutdown()
 
 	mu.Lock()
-	sort.Strings(seen)
 	gotKeys := append([]string(nil), seen...)
 	mu.Unlock()
 	sort.Strings(gotKeys)
@@ -281,18 +309,20 @@ func testAdminDistributionAndAudit(t *testing.T, dbPool *pgxpool.Pool, box *secr
 		t.Fatalf("upstream saw keys %v, want both pool keys %v", gotKeys, want)
 	}
 
-	var logged, withKey int
+	var logged, withKey, withProvider int
 	if err := dbPool.QueryRow(context.Background(),
-		`SELECT count(*), count(gemini_key_id) FROM request_log`).Scan(&logged, &withKey); err != nil {
+		`SELECT count(*), count(upstream_key_id), count(provider_id) FROM request_log`).
+		Scan(&logged, &withKey, &withProvider); err != nil {
 		t.Fatal(err)
 	}
-	if logged != 2 || withKey != 2 {
-		t.Fatalf("request_log: %d rows, %d with a gemini key", logged, withKey)
+	if logged != 2 || withKey != 2 || withProvider != 2 {
+		t.Fatalf("request_log: %d rows, %d with a key, %d with a provider", logged, withKey, withProvider)
 	}
 
 	var stats domain.Stats
 	adminJSON(t, adminSrv, http.MethodGet, "/admin/v1/stats", "", &stats)
-	if stats.Users != 1 || stats.ClientKeys != 1 || stats.Pool.Active != 2 || stats.RequestsLast24h != 2 {
+	if stats.Users != 1 || stats.ClientKeys != 1 || stats.Pool.Active != 2 ||
+		stats.Providers != 1 || stats.RequestsLast24h != 2 {
 		t.Fatalf("stats = %+v", stats)
 	}
 }
@@ -318,9 +348,14 @@ func testCooldownOn429(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 		io.WriteString(w, `{"ok":true}`)
 	}))
 	defer upstreamSrv.Close()
-	upstreamURL, _ := url.Parse(upstreamSrv.URL)
+	adminJSON(t, adminSrv, http.MethodPatch, "/admin/v1/providers/"+geminiProviderID(t, adminSrv).String(),
+		fmt.Sprintf(`{"base_url":%q}`, upstreamSrv.URL), nil)
+	t.Cleanup(func() {
+		_, _ = dbPool.Exec(context.Background(),
+			`UPDATE providers SET base_url = 'https://generativelanguage.googleapis.com' WHERE name = 'gemini'`)
+	})
 
-	proxyURL, shutdown := newProxyServer(t, dbPool, box, upstreamURL)
+	proxyURL, shutdown := newProxyServer(t, dbPool, box)
 	status, body := proxyCall(t, proxyURL, http.MethodPost, "/v1beta/models/x:generateContent", clientKey, `{}`)
 	if status != http.StatusOK {
 		t.Fatalf("proxy: status %d, body %s", status, body)
@@ -333,7 +368,7 @@ func testCooldownOn429(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 		`SELECT count(*) FILTER (WHERE cooldown_until > now()),
 		        count(*) FILTER (WHERE consecutive_failures = 1),
 		        coalesce(max(extract(epoch FROM (cooldown_until - now()))), 0)
-		 FROM gemini_keys`).Scan(&cooling, &failures, &cooldownSeconds); err != nil {
+		 FROM upstream_keys`).Scan(&cooling, &failures, &cooldownSeconds); err != nil {
 		t.Fatal(err)
 	}
 	if cooling != 1 || failures != 1 {
@@ -376,9 +411,14 @@ func testFilesStickiness(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 		}
 	}))
 	defer upstreamSrv.Close()
-	upstreamURL, _ := url.Parse(upstreamSrv.URL)
+	adminJSON(t, adminSrv, http.MethodPatch, "/admin/v1/providers/"+geminiProviderID(t, adminSrv).String(),
+		fmt.Sprintf(`{"base_url":%q}`, upstreamSrv.URL), nil)
+	t.Cleanup(func() {
+		_, _ = dbPool.Exec(context.Background(),
+			`UPDATE providers SET base_url = 'https://generativelanguage.googleapis.com' WHERE name = 'gemini'`)
+	})
 
-	proxyURL, shutdown := newProxyServer(t, dbPool, box, upstreamURL)
+	proxyURL, shutdown := newProxyServer(t, dbPool, box)
 
 	if status, body := proxyCall(t, proxyURL, http.MethodPost, "/upload/v1beta/files", clientKey, "bytes"); status != http.StatusOK {
 		t.Fatalf("upload: status %d, body %s", status, body)
@@ -411,6 +451,91 @@ func testFilesStickiness(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 		if !strings.HasSuffix(entry, " "+key) {
 			t.Fatalf("Files API request switched keys: %v (first key %s)", seen, key)
 		}
+	}
+}
+
+// testProviderIsolation makes sure a request routed to an OpenAI-compatible
+// provider uses only that provider's keys and sends a bearer token, while the
+// same client key keeps working against Gemini.
+func testProviderIsolation(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
+	truncate(t, dbPool)
+	adminSrv := newAdminServer(t, dbPool, box)
+	_, clientKey := createFixture(t, adminSrv, "gemini-key-A")
+
+	var mu sync.Mutex
+	var groqAuth, groqPath, geminiKey string
+	groqSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		groqAuth = r.Header.Get("Authorization")
+		groqPath = r.URL.Path
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[],"usage":{"prompt_tokens":2,"total_tokens":3}}`)
+	}))
+	defer groqSrv.Close()
+	geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		geminiKey = r.Header.Get("x-goog-api-key")
+		mu.Unlock()
+		io.WriteString(w, `{}`)
+	}))
+	defer geminiSrv.Close()
+
+	var groq domain.Provider
+	adminJSON(t, adminSrv, http.MethodPost, "/admin/v1/providers",
+		fmt.Sprintf(`{"name":"groq","kind":"openai","base_url":%q,"path_prefix":"/openai/v1","description":"Groq"}`, groqSrv.URL), &groq)
+	var groqKey domain.UpstreamKey
+	adminJSON(t, adminSrv, http.MethodPost, "/admin/v1/upstream-keys",
+		fmt.Sprintf(`{"provider_id":%q,"api_key":"gsk_test","label":"groq"}`, groq.ID), &groqKey)
+
+	adminJSON(t, adminSrv, http.MethodPatch, "/admin/v1/providers/"+geminiProviderID(t, adminSrv).String(),
+		fmt.Sprintf(`{"base_url":%q}`, geminiSrv.URL), nil)
+	t.Cleanup(func() {
+		_, _ = dbPool.Exec(context.Background(),
+			`UPDATE providers SET base_url = 'https://generativelanguage.googleapis.com' WHERE name = 'gemini'`)
+	})
+
+	proxyURL, shutdown := newProxyServer(t, dbPool, box)
+
+	req, err := http.NewRequest(http.MethodPost, proxyURL+"/openai/groq/chat/completions", strings.NewReader(`{"messages":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+clientKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("groq route: status %d, body %s", resp.StatusCode, body)
+	}
+
+	if status, body := proxyCall(t, proxyURL, http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", clientKey, `{}`); status != http.StatusOK {
+		t.Fatalf("gemini route: status %d, body %s", status, body)
+	}
+	shutdown()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if groqAuth != "Bearer gsk_test" {
+		t.Fatalf("groq Authorization = %q", groqAuth)
+	}
+	if groqPath != "/openai/v1/chat/completions" {
+		t.Fatalf("groq path = %q", groqPath)
+	}
+	if geminiKey != "gemini-key-A" {
+		t.Fatalf("gemini key = %q, want the gemini pool key", geminiKey)
+	}
+
+	var groqLogs int
+	if err := dbPool.QueryRow(context.Background(),
+		`SELECT count(*) FROM request_log WHERE provider_id = $1`, groq.ID).Scan(&groqLogs); err != nil {
+		t.Fatal(err)
+	}
+	if groqLogs != 1 {
+		t.Fatalf("request_log rows for groq = %d, want 1", groqLogs)
 	}
 }
 

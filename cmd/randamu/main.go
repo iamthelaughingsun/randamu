@@ -1,4 +1,4 @@
-// Command randamu runs the Gemini API reverse proxy and its admin API.
+// Command randamu runs the upstream API reverse proxy and its admin API.
 package main
 
 import (
@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
@@ -20,6 +19,7 @@ import (
 	"randamu/internal/httpapi"
 	"randamu/internal/pool"
 	"randamu/internal/proxy"
+	"randamu/internal/registry"
 	"randamu/internal/secrets"
 	"randamu/internal/store"
 )
@@ -63,14 +63,6 @@ func run() error {
 		return err
 	}
 
-	upstream, err := url.Parse(cfg.UpstreamBase)
-	if err != nil {
-		return fmt.Errorf("parse upstream URL: %w", err)
-	}
-	if upstream.Host == "" || (upstream.Scheme != "http" && upstream.Scheme != "https") {
-		return fmt.Errorf("upstream URL must be http(s) with a host, got %q", cfg.UpstreamBase)
-	}
-
 	st := store.New(dbPool)
 
 	auditWriter := audit.NewWriter(st, logger, cfg.AuditBuffer)
@@ -96,12 +88,13 @@ func run() error {
 	}
 
 	keyPool := pool.New(st, box, logger, cfg.KeyCooldown, cfg.KeyShortCooldown)
+	providerRegistry := registry.New(st, cfg.ProviderCacheTTL)
 
 	proxyHandler, err := proxy.New(proxy.Deps{
-		Upstream:         upstream,
 		HTTPClient:       httpClient,
 		Auth:             st,
 		Keys:             keyPool,
+		Router:           providerRegistry,
 		Audit:            auditWriter,
 		Log:              logger,
 		Limiter:          httpapi.NewLimiter(cfg.RateLimitRPM),
@@ -145,7 +138,7 @@ func run() error {
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.ListenAndServe() }()
-	logger.Info("randamu started", "addr", cfg.Addr, "upstream", cfg.UpstreamBase)
+	logger.Info("randamu started", "addr", cfg.Addr)
 
 	select {
 	case err := <-serveErr:

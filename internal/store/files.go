@@ -8,12 +8,12 @@ import (
 	"randamu/internal/domain"
 )
 
-// RememberFile records that fileName was created with geminiKeyID.
-func (s *Store) RememberFile(ctx context.Context, fileName string, geminiKeyID uuid.UUID) error {
+// RememberFile records that fileName was created with upstreamKeyID.
+func (s *Store) RememberFile(ctx context.Context, fileName string, upstreamKeyID uuid.UUID) error {
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO file_routes (file_name, gemini_key_id) VALUES ($1, $2)
-		 ON CONFLICT (file_name) DO UPDATE SET gemini_key_id = EXCLUDED.gemini_key_id`,
-		fileName, geminiKeyID)
+		`INSERT INTO file_routes (file_name, upstream_key_id) VALUES ($1, $2)
+		 ON CONFLICT (file_name) DO UPDATE SET upstream_key_id = EXCLUDED.upstream_key_id`,
+		fileName, upstreamKeyID)
 	return mapError(err)
 }
 
@@ -21,8 +21,8 @@ func (s *Store) RememberFile(ctx context.Context, fileName string, geminiKeyID u
 func (s *Store) FileRoute(ctx context.Context, fileName string) (domain.FileRoute, error) {
 	route := domain.FileRoute{FileName: fileName}
 	err := s.pool.QueryRow(ctx,
-		`SELECT gemini_key_id, created_at FROM file_routes WHERE file_name = $1`, fileName,
-	).Scan(&route.GeminiKeyID, &route.CreatedAt)
+		`SELECT upstream_key_id, created_at FROM file_routes WHERE file_name = $1`, fileName,
+	).Scan(&route.UpstreamKeyID, &route.CreatedAt)
 	return route, mapError(err)
 }
 

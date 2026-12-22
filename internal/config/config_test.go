@@ -12,7 +12,7 @@ import (
 
 var allEnv = []string{
 	"RANDAMU_ADDR", "RANDAMU_DATABASE_URL", "RANDAMU_ADMIN_TOKEN",
-	"RANDAMU_ENCRYPTION_KEY", "RANDAMU_UPSTREAM_BASE", "RANDAMU_LOG_LEVEL",
+	"RANDAMU_ENCRYPTION_KEY", "RANDAMU_LOG_LEVEL",
 	"RANDAMU_MAX_ATTEMPTS", "RANDAMU_MAX_BODY_BYTES", "RANDAMU_SPOOL_MEMORY_BYTES",
 	"RANDAMU_KEY_COOLDOWN", "RANDAMU_KEY_SHORT_COOLDOWN", "RANDAMU_UPSTREAM_TIMEOUT",
 	"RANDAMU_SHUTDOWN_TIMEOUT", "RANDAMU_RATE_LIMIT_RPM", "RANDAMU_AUDIT_BUFFER",
@@ -34,8 +34,8 @@ func TestDefaults(t *testing.T) {
 	if cfg.Addr != ":8080" {
 		t.Errorf("Addr = %q", cfg.Addr)
 	}
-	if cfg.UpstreamBase != "https://generativelanguage.googleapis.com" {
-		t.Errorf("UpstreamBase = %q", cfg.UpstreamBase)
+	if cfg.ProviderCacheTTL != 10*time.Second {
+		t.Errorf("ProviderCacheTTL = %v", cfg.ProviderCacheTTL)
 	}
 	if cfg.MaxAttempts != 3 {
 		t.Errorf("MaxAttempts = %d", cfg.MaxAttempts)
