@@ -58,11 +58,14 @@
 
 Настройка бота:
 
-1. `@BotFather` → `/newbot` → получить токен.
-2. `@BotFather` → `/newapp` (или `/setmenubutton`) → указать URL миниаппа:
-   `https://app.randamu.crssr.ru/` для пользователей и
-   `https://admin.randamu.crssr.ru/` для админки (оба миниаппа могут работать на одном боте).
+1. `@BotFather` → `/newbot` → токен пользовательского бота (`RANDAMU_TELEGRAM_BOT_TOKEN`).
+   Для админки можно завести отдельного бота (`RANDAMU_TELEGRAM_ADMIN_BOT_TOKEN`);
+   если он не задан, используется тот же бот.
+2. У каждого бота: `/setmenubutton` (или `/newapp`) → URL миниаппа:
+   `https://app.randamu.crssr.ru/` у пользовательского бота и
+   `https://admin.randamu.crssr.ru/` у админского.
 3. Задать окружение: `RANDAMU_TELEGRAM_BOT_TOKEN=<токен>`,
+   `RANDAMU_TELEGRAM_ADMIN_BOT_TOKEN=<токен>`,
    `RANDAMU_TELEGRAM_ADMINS=<telegram user id через запятую>` (свой id — у `@userinfobot`).
 4. Перезапустить randamu. Без токена эндпоинты `/auth/telegram` отвечают 503, а миниаппы
    показывают экран «откройте через Telegram».
@@ -130,7 +133,8 @@ go run ./cmd/randamu
 | `RANDAMU_ADMIN_TOKEN` | — | Bearer-токен Admin API (обязательно) |
 | `RANDAMU_ENCRYPTION_KEY` | — | 32 байта hex/base64 для AES-256-GCM (обязательно) |
 | `RANDAMU_LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
-| `RANDAMU_TELEGRAM_BOT_TOKEN` | — | Токен бота для входа в миниаппы (без него Telegram-вход выключен) |
+| `RANDAMU_TELEGRAM_BOT_TOKEN` | — | Токен пользовательского бота (миниапп `app.*`); без него Telegram-вход выключен |
+| `RANDAMU_TELEGRAM_ADMIN_BOT_TOKEN` | = `RANDAMU_TELEGRAM_BOT_TOKEN` | Токен админского бота (миниапп `admin.*`) |
 | `RANDAMU_TELEGRAM_ADMINS` | — | Telegram user id админов через запятую |
 | `RANDAMU_MAX_ATTEMPTS` | `3` | Максимум попыток на запрос |
 | `RANDAMU_MAX_BODY_BYTES` | `512MiB` | Лимит тела запроса |

@@ -113,7 +113,7 @@ func run() error {
 
 	adminHandler := admin.New(st, box, cfg.AdminToken, logger)
 	adminHandler.SetTelegram(admin.TelegramConfig{
-		BotToken: cfg.TelegramBotToken,
+		BotToken: cfg.TelegramAdminBotToken,
 		AdminIDs: cfg.TelegramAdminIDs,
 	})
 	userHandler := userapi.New(st, cfg.AdminToken, cfg.TelegramBotToken, logger)

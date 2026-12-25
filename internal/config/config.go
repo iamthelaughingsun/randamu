@@ -33,10 +33,12 @@ type Config struct {
 	AuditBuffer      int
 	// ProviderCacheTTL bounds how stale the provider routing table may be.
 	ProviderCacheTTL time.Duration
-	// Telegram Mini App login: the bot token validates initData, the admin IDs
-	// are the only Telegram users allowed into the admin panel.
-	TelegramBotToken string
-	TelegramAdminIDs []int64
+	// Telegram Mini App login: TelegramBotToken is the user bot (app Mini
+	// App), TelegramAdminBotToken is the admin bot (admin Mini App); the admin
+	// IDs are the only Telegram users allowed into the admin panel.
+	TelegramBotToken      string
+	TelegramAdminBotToken string
+	TelegramAdminIDs      []int64
 }
 
 // Load reads configuration from the environment. Malformed values are an
@@ -73,6 +75,11 @@ func Load() (Config, error) {
 	}
 	cfg.LogLevel = level
 	cfg.TelegramBotToken = strings.TrimSpace(os.Getenv("RANDAMU_TELEGRAM_BOT_TOKEN"))
+	cfg.TelegramAdminBotToken = strings.TrimSpace(os.Getenv("RANDAMU_TELEGRAM_ADMIN_BOT_TOKEN"))
+	if cfg.TelegramAdminBotToken == "" {
+		// Single-bot setups: the same bot serves both Mini Apps.
+		cfg.TelegramAdminBotToken = cfg.TelegramBotToken
+	}
 	if cfg.TelegramAdminIDs, err = envInt64List("RANDAMU_TELEGRAM_ADMINS"); err != nil {
 		return Config{}, err
 	}
