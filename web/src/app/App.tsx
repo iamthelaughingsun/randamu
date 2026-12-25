@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import { ApiError, api, clearToken, getToken, saveToken } from "./api";
 import { getTelegramWebApp } from "./telegram";
@@ -14,6 +14,7 @@ const EXAMPLE_CURL = `curl ${API_BASE}/v1beta/models/gemini-2.5-flash:generateCo
 
 type Phase = "booting" | "ready" | "outside" | "error";
 type Tab = "agent" | "contribute" | "api";
+type AuthConfig = { telegram_login: boolean; bot_username: string };
 
 function fmt(n: number): string {
 	return n.toLocaleString("ru-RU");
@@ -39,6 +40,8 @@ export default function App() {
 	const [step, setStep] = useState<1 | 2 | 3>(1);
 	const [upBusy, setUpBusy] = useState(false);
 	const [upError, setUpError] = useState("");
+	const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
+	const widgetRef = useRef<HTMLDivElement | null>(null);
 
 	const loadData = useCallback(async () => {
 		const [me, list, ent, provs, ups] = await Promise.all([
@@ -79,6 +82,54 @@ export default function App() {
 			setPhase("error");
 		}
 	}, [loadData]);
+
+	const loginWithWidget = useCallback(async (widgetUser: Record<string, unknown>) => {
+		setPhase("booting");
+		setError("");
+		try {
+			const resp = await api<{ token: string }>("/auth/telegram-login", {
+				method: "POST",
+				body: JSON.stringify(widgetUser),
+			});
+			saveToken(resp.token);
+			await loadData();
+		} catch (err) {
+			clearToken();
+			setError(err instanceof Error ? err.message : String(err));
+			setPhase("error");
+		}
+	}, [loadData]);
+
+	useEffect(() => {
+		if (phase !== "outside" || authConfig) {
+			return;
+		}
+		void api<AuthConfig>("/auth/config")
+			.then((cfg) => setAuthConfig(cfg))
+			.catch(() => setAuthConfig({ telegram_login: false, bot_username: "" }));
+	}, [phase, authConfig]);
+
+	useEffect(() => {
+		if (phase !== "outside" || !authConfig?.telegram_login || !authConfig.bot_username || !widgetRef.current) {
+			return;
+		}
+		const container = widgetRef.current;
+		const w = window as unknown as Record<string, unknown>;
+		w.__randamuTelegramAuth = (u: Record<string, unknown>) => void loginWithWidget(u);
+		container.innerHTML = "";
+		const script = document.createElement("script");
+		script.async = true;
+		script.src = "https://telegram.org/js/telegram-widget.js?22";
+		script.setAttribute("data-telegram-login", authConfig.bot_username);
+		script.setAttribute("data-size", "large");
+		script.setAttribute("data-onauth", "__randamuTelegramAuth(user)");
+		script.setAttribute("data-request-access", "write");
+		container.appendChild(script);
+		return () => {
+			container.innerHTML = "";
+			delete w.__randamuTelegramAuth;
+		};
+	}, [phase, authConfig, loginWithWidget]);
 
 	useEffect(() => {
 		void (async () => {
@@ -215,11 +266,19 @@ export default function App() {
 				)}
 
 				{phase === "outside" && (
-					<div className="card preset-filled-surface-100-900 space-y-2 p-4">
-						<h2 className="h4">Откройте приложение через Telegram</h2>
+					<div className="card preset-filled-surface-100-900 space-y-3 p-4">
+						<h2 className="h4">Вход в randamu</h2>
 						<p className="text-sm opacity-70">
-							Этот миниапп работает внутри Telegram: найдите бота randamu и нажмите кнопку меню.
+							Войдите через Telegram или откройте приложение как миниапп из бота.
 						</p>
+						{authConfig?.telegram_login ? (
+							<div ref={widgetRef} className="login-widget" />
+						) : (
+							<p className="text-sm opacity-70">
+								Вход через виджет не настроен: настройте домен приложения в BotFather (/setdomain) или откройте миниапп из бота.
+							</p>
+						)}
+						{error && <p className="text-sm text-error-500">{error}</p>}
 					</div>
 				)}
 

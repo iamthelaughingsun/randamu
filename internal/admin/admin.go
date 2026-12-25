@@ -49,6 +49,7 @@ type Store interface {
 	CreateUpstreamKey(ctx context.Context, providerID uuid.UUID, owner *uuid.UUID,
 		label string, ciphertext []byte, fingerprint string, dailyTokens int64, email string) (domain.UpstreamKey, error)
 	ListUpstreamKeys(ctx context.Context, providerID *uuid.UUID) ([]domain.UpstreamKey, error)
+	ListUpstreamKeyExport(ctx context.Context, providerID *uuid.UUID) ([]domain.UpstreamKeyExport, error)
 	SetUpstreamKeyStatus(ctx context.Context, id uuid.UUID, status domain.UpstreamKeyStatus) error
 	DeleteUpstreamKey(ctx context.Context, id uuid.UUID) error
 
@@ -89,6 +90,8 @@ func New(st Store, box *secrets.Box, adminToken string, log *slog.Logger) *Handl
 	h.mux.HandleFunc("DELETE /admin/v1/client-keys/{id}", h.revokeClientKey)
 
 	h.mux.HandleFunc("GET /admin/v1/upstream-keys", h.listUpstreamKeys)
+	h.mux.HandleFunc("GET /admin/v1/upstream-keys/export", h.exportUpstreamKeys)
+	h.mux.HandleFunc("POST /admin/v1/upstream-keys/import", h.importUpstreamKeys)
 	h.mux.HandleFunc("POST /admin/v1/upstream-keys", h.createUpstreamKey)
 	h.mux.HandleFunc("POST /admin/v1/upstream-keys/{id}/enable", h.enableUpstreamKey)
 	h.mux.HandleFunc("POST /admin/v1/upstream-keys/{id}/disable", h.disableUpstreamKey)

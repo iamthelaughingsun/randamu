@@ -34,7 +34,7 @@ DATA_DIR = Path(os.environ.get("AGENT_DATA_DIR", "/data/agent"))
 SANDBOX_URL = os.environ.get("SANDBOX_URL", "http://sandbox:8000").rstrip("/")
 LLM_BASE = os.environ.get("RANDAMU_LLM_BASE", "http://randamu:8080/v1beta/openai").rstrip("/")
 LLM_KEY = os.environ.get("RANDAMU_LLM_KEY", "")
-LLM_MODEL = os.environ.get("RANDAMU_LLM_MODEL", "gemini-2.5-flash")
+LLM_MODEL = os.environ.get("RANDAMU_LLM_MODEL", "gemini-3.5-flash-lite")
 CONFIG_PATH = DATA_DIR / "config.json"
 
 USER_ID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
@@ -292,7 +292,13 @@ async def chat(req: ChatRequest, x_user_id: str | None = Header(default=None)) -
             result = await bot.run(req.message, session_key=session_key)
         except Exception as exc:  # noqa: BLE001
             log.exception("agent run failed for %s", uid)
-            raise HTTPException(status_code=502, detail=f"agent error: {exc}") from exc
+            raise HTTPException(status_code=502, detail="agent backend is unavailable") from exc
+    if result.error or result.stop_reason == "error":
+        log.error("agent LLM request failed for %s: %s", uid, result.error)
+        raise HTTPException(status_code=502, detail="agent could not complete the request")
+    if not (result.content or "").strip():
+        log.error("agent returned empty response for %s", uid)
+        raise HTTPException(status_code=502, detail="agent returned an empty response")
     return {
         "reply": result.content,
         "tools_used": result.tools_used,

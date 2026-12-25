@@ -86,6 +86,54 @@ func ValidateInitData(initData, botToken string, now time.Time, maxAge time.Dura
 	return user, nil
 }
 
+// ValidateLoginWidget checks data from the Telegram Login Widget
+// (https://core.telegram.org/widgets/login#checking-authorization): the
+// HMAC-SHA256 key is SHA256(bot_token) and the payload has no "user" JSON,
+// the account fields are top-level. values must contain the fields exactly as
+// Telegram sent them plus "hash".
+func ValidateLoginWidget(values map[string]string, botToken string, now time.Time, maxAge time.Duration) (User, error) {
+	var user User
+	gotHash := values["hash"]
+	if strings.TrimSpace(botToken) == "" || gotHash == "" {
+		return user, errors.New("missing hash")
+	}
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		if k == "hash" || k == "hash_" {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var check strings.Builder
+	for i, k := range keys {
+		if i > 0 {
+			check.WriteByte('\n')
+		}
+		check.WriteString(k)
+		check.WriteByte('=')
+		check.WriteString(values[k])
+	}
+	secret := sha256.Sum256([]byte(botToken))
+	expected := hex.EncodeToString(hmacSHA256(secret[:], []byte(check.String())))
+	if subtle.ConstantTimeCompare([]byte(gotHash), []byte(expected)) != 1 {
+		return user, errors.New("hash mismatch")
+	}
+	authDate, err := strconv.ParseInt(values["auth_date"], 10, 64)
+	if err != nil {
+		return user, errors.New("invalid auth_date")
+	}
+	if now.Sub(time.Unix(authDate, 0)) > maxAge {
+		return user, errors.New("login data is too old")
+	}
+	id, err := strconv.ParseInt(values["id"], 10, 64)
+	if err != nil || id == 0 {
+		return user, errors.New("invalid user id")
+	}
+	user = User{ID: id, Username: values["username"], FirstName: values["first_name"], LastName: values["last_name"]}
+	return user, nil
+}
+
 func hmacSHA256(key, data []byte) []byte {
 	mac := hmac.New(sha256.New, key)
 	mac.Write(data)

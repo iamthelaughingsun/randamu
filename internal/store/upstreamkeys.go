@@ -147,6 +147,34 @@ func (s *Store) ListUpstreamKeys(ctx context.Context, providerID *uuid.UUID) ([]
 	return keys, mapError(rows.Err())
 }
 
+// ListUpstreamKeyExport returns pooled keys with encrypted secrets and provider
+// metadata for the administrator export endpoint. providerID nil lists all.
+func (s *Store) ListUpstreamKeyExport(ctx context.Context, providerID *uuid.UUID) ([]domain.UpstreamKeyExport, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT k.id, k.provider_id, k.owner_user_id, k.label, k.key_fingerprint, k.status,
+		        k.cooldown_until, k.last_used_at, k.last_error, k.consecutive_failures,
+		        k.total_requests, k.daily_tokens, k.created_at, p.name, p.kind, k.key_ciphertext
+		   FROM upstream_keys k JOIN providers p ON p.id = k.provider_id
+		  WHERE $1::uuid IS NULL OR k.provider_id = $1
+		  ORDER BY k.created_at DESC`, providerID)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer rows.Close()
+
+	keys := make([]domain.UpstreamKeyExport, 0)
+	for rows.Next() {
+		var k domain.UpstreamKeyExport
+		if err := rows.Scan(&k.ID, &k.ProviderID, &k.OwnerUserID, &k.Label, &k.Fingerprint,
+			&k.Status, &k.CooldownUntil, &k.LastUsedAt, &k.LastError, &k.ConsecutiveFailures,
+			&k.TotalRequests, &k.DailyTokens, &k.CreatedAt, &k.ProviderName, &k.ProviderKind, &k.Ciphertext); err != nil {
+			return nil, err
+		}
+		keys = append(keys, k)
+	}
+	return keys, mapError(rows.Err())
+}
+
 // ListUserUpstreamKeys returns the keys contributed by one user.
 func (s *Store) ListUserUpstreamKeys(ctx context.Context, userID uuid.UUID) ([]domain.UpstreamKey, error) {
 	rows, err := s.pool.Query(ctx,

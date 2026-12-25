@@ -57,7 +57,7 @@ services:
     environment:
       RANDAMU_LLM_BASE: ${RANDAMU_LLM_BASE:-http://randamu:8080/v1beta/openai}
       RANDAMU_LLM_KEY: ${RANDAMU_AGENT_KEY:?set in .env}
-      RANDAMU_LLM_MODEL: ${RANDAMU_LLM_MODEL:-gemini-2.5-flash}
+      RANDAMU_LLM_MODEL: ${RANDAMU_LLM_MODEL:-gemini-3.5-flash-lite}
       SANDBOX_URL: http://sandbox:8000
     volumes:
       - agentdata:/data/agent

@@ -1,6 +1,7 @@
 package tgauth
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"net/url"
@@ -63,6 +64,56 @@ func TestValidateInitData(t *testing.T) {
 	}
 	if _, err := ValidateInitData("user=%7B%7D&auth_date=1", botToken, now, time.Hour); err == nil {
 		t.Fatal("init data without hash must be rejected")
+	}
+}
+
+func signedLoginWidget(t *testing.T, botToken string, user User, authDate int64) map[string]string {
+	t.Helper()
+	values := map[string]string{
+		"id":         strconv.FormatInt(user.ID, 10),
+		"first_name": user.FirstName,
+		"username":   user.Username,
+		"auth_date":  strconv.FormatInt(authDate, 10),
+	}
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	lines := make([]string, 0, len(keys))
+	for _, k := range keys {
+		lines = append(lines, k+"="+values[k])
+	}
+	secret := sha256.Sum256([]byte(botToken))
+	values["hash"] = hex.EncodeToString(hmacSHA256(secret[:], []byte(strings.Join(lines, "\n"))))
+	return values
+}
+
+func TestValidateLoginWidget(t *testing.T) {
+	const botToken = "123456:TEST-BOT-TOKEN"
+	now := time.Unix(1_800_000_000, 0)
+	values := signedLoginWidget(t, botToken, User{ID: 9115258163, Username: "angel", FirstName: "Angel"}, now.Unix())
+
+	got, err := ValidateLoginWidget(values, botToken, now, time.Hour)
+	if err != nil {
+		t.Fatalf("valid login rejected: %v", err)
+	}
+	if got.ID != 9115258163 || got.Username != "angel" {
+		t.Fatalf("user = %+v", got)
+	}
+	if _, err := ValidateLoginWidget(values, "999:OTHER-BOT", now, time.Hour); err == nil {
+		t.Fatal("login signed by another bot must be rejected")
+	}
+	if _, err := ValidateLoginWidget(values, botToken, now.Add(2*time.Hour), time.Hour); err == nil {
+		t.Fatal("stale login must be rejected")
+	}
+	tampered := map[string]string{}
+	for k, v := range values {
+		tampered[k] = v
+	}
+	tampered["first_name"] = "Mallory"
+	if _, err := ValidateLoginWidget(tampered, botToken, now, time.Hour); err == nil {
+		t.Fatal("tampered login must be rejected")
 	}
 }
 

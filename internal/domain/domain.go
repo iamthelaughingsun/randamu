@@ -139,6 +139,15 @@ type UpstreamKey struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
+// UpstreamKeyExport is a pooled key together with its encrypted secret and
+// provider metadata. It is used only by the administrator export endpoint.
+type UpstreamKeyExport struct {
+	UpstreamKey
+	ProviderName string
+	ProviderKind ProviderKind
+	Ciphertext   []byte
+}
+
 // Key is a decrypted upstream key ready to be used for a request.
 type Key struct {
 	ID         uuid.UUID

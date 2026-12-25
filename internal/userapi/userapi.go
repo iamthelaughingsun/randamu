@@ -6,6 +6,7 @@ package userapi
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"net/mail"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -63,6 +65,9 @@ type Handler struct {
 	log        *slog.Logger
 	mux        *http.ServeMux
 	httpClient *http.Client
+
+	botUserMu   sync.Mutex
+	botUsername string
 }
 
 // New builds the user API handler. When botToken is empty Telegram login is
@@ -83,6 +88,8 @@ func New(st Store, box *secrets.Box, adminToken, botToken string, log *slog.Logg
 		h.sessions = tgauth.NewSessions(adminToken)
 	}
 	h.mux.HandleFunc("POST /app/v1/auth/telegram", h.authTelegram)
+	h.mux.HandleFunc("POST /app/v1/auth/telegram-login", h.authTelegramLogin)
+	h.mux.HandleFunc("GET /app/v1/auth/config", h.authConfig)
 	h.mux.HandleFunc("GET /app/v1/me", h.me)
 	h.mux.HandleFunc("GET /app/v1/entitlement", h.entitlement)
 	h.mux.HandleFunc("GET /app/v1/providers", h.listProviders)
@@ -98,7 +105,8 @@ func New(st Store, box *secrets.Box, adminToken, botToken string, log *slog.Logg
 type ctxKey struct{}
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodPost && r.URL.Path == "/app/v1/auth/telegram" {
+	if (r.Method == http.MethodPost && (r.URL.Path == "/app/v1/auth/telegram" || r.URL.Path == "/app/v1/auth/telegram-login")) ||
+		(r.Method == http.MethodGet && r.URL.Path == "/app/v1/auth/config") {
 		h.mux.ServeHTTP(w, r)
 		return
 	}
@@ -155,6 +163,42 @@ func (h *Handler) authTelegram(w http.ResponseWriter, r *http.Request) {
 		httpapi.WriteError(w, http.StatusUnauthorized, "invalid telegram init data")
 		return
 	}
+	h.issueUserSession(w, r, tgUser)
+}
+
+// authTelegramLogin verifies a Telegram Login Widget payload. The widget sends
+// flat top-level fields (id, first_name, auth_date, hash), signed with
+// HMAC-SHA256 keyed by SHA256(bot_token) — unlike WebApp initData.
+func (h *Handler) authTelegramLogin(w http.ResponseWriter, r *http.Request) {
+	if h.sessions == nil {
+		httpapi.WriteError(w, http.StatusServiceUnavailable, "telegram login is not configured")
+		return
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	dec.UseNumber()
+	var raw map[string]any
+	if err := dec.Decode(&raw); err != nil {
+		httpapi.WriteError(w, http.StatusBadRequest, "invalid login payload")
+		return
+	}
+	values := make(map[string]string, len(raw))
+	for k, v := range raw {
+		switch t := v.(type) {
+		case string:
+			values[k] = t
+		case json.Number:
+			values[k] = t.String()
+		}
+	}
+	tgUser, err := tgauth.ValidateLoginWidget(values, h.botToken, time.Now(), initMaxAge)
+	if err != nil {
+		httpapi.WriteError(w, http.StatusUnauthorized, "invalid telegram login")
+		return
+	}
+	h.issueUserSession(w, r, tgUser)
+}
+
+func (h *Handler) issueUserSession(w http.ResponseWriter, r *http.Request, tgUser tgauth.User) {
 	name := strings.TrimSpace(tgUser.FirstName + " " + tgUser.LastName)
 	if name == "" {
 		name = tgUser.Username
@@ -172,6 +216,48 @@ func (h *Handler) authTelegram(w http.ResponseWriter, r *http.Request) {
 		"user":       user,
 		"telegram":   tgUser,
 	})
+}
+
+// authConfig exposes the public login configuration needed to render the
+// Telegram Login Widget.
+func (h *Handler) authConfig(w http.ResponseWriter, r *http.Request) {
+	username := ""
+	if h.sessions != nil {
+		username = h.botUsernameValue(r.Context())
+	}
+	httpapi.WriteJSON(w, http.StatusOK, map[string]any{
+		"telegram_login": h.sessions != nil && username != "",
+		"bot_username":   username,
+	})
+}
+
+func (h *Handler) botUsernameValue(ctx context.Context) string {
+	h.botUserMu.Lock()
+	defer h.botUserMu.Unlock()
+	if h.botUsername != "" || h.botToken == "" {
+		return h.botUsername
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.telegram.org/bot"+h.botToken+"/getMe", nil)
+	if err != nil {
+		return ""
+	}
+	resp, err := h.httpClient.Do(req)
+	if err != nil {
+		h.log.Warn("telegram getMe failed", "error", err)
+		return ""
+	}
+	defer resp.Body.Close()
+	var out struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			Username string `json:"username"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&out); err != nil || !out.OK {
+		return ""
+	}
+	h.botUsername = strings.TrimSpace(out.Result.Username)
+	return h.botUsername
 }
 
 func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
