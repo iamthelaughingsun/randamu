@@ -27,13 +27,15 @@ services:
         condition: service_healthy
     environment:
       RANDAMU_ADDR: ":8080"
-      RANDAMU_DATABASE_URL: "postgres://randamu:${POSTGRES_PASSWORD}@postgres:5432/randamu?sslmode=disable"
+      RANDAMU_DATABASE_URL: "postgres://randamu:***@postgres:5432/randamu?sslmode=disable"
       RANDAMU_ADMIN_TOKEN: ${RANDAMU_ADMIN_TOKEN:?set in .env}
       RANDAMU_ENCRYPTION_KEY: ${RANDAMU_ENCRYPTION_KEY:?set in .env}
       RANDAMU_LOG_LEVEL: ${RANDAMU_LOG_LEVEL:-info}
       RANDAMU_TELEGRAM_BOT_TOKEN: ${RANDAMU_TELEGRAM_BOT_TOKEN:-}
       RANDAMU_TELEGRAM_ADMIN_BOT_TOKEN: ${RANDAMU_TELEGRAM_ADMIN_BOT_TOKEN:-}
       RANDAMU_TELEGRAM_ADMINS: ${RANDAMU_TELEGRAM_ADMINS:-}
+      RANDAMU_AGENT_URL: ${RANDAMU_AGENT_URL:-http://agent:8000}
+      RANDAMU_AGENT_KEY: ${RANDAMU_AGENT_KEY:-}
     expose:
       - "8080"
     healthcheck:
@@ -45,5 +47,52 @@ services:
       driver: json-file
       options: {max-size: "20m", max-file: "5"}
 
+  # AI agent: nanobot SDK, one isolated workspace per user.
+  agent:
+    build: ./agent
+    restart: unless-stopped
+    depends_on:
+      - randamu
+      - sandbox
+    environment:
+      RANDAMU_LLM_BASE: ${RANDAMU_LLM_BASE:-http://randamu:8080/v1beta/openai}
+      RANDAMU_LLM_KEY: ${RANDAMU_AGENT_KEY:?set in .env}
+      RANDAMU_LLM_MODEL: ${RANDAMU_LLM_MODEL:-gemini-2.5-flash}
+      SANDBOX_URL: http://sandbox:8000
+    volumes:
+      - agentdata:/data/agent
+    networks:
+      - default
+      - internal
+    expose:
+      - "8000"
+    logging:
+      driver: json-file
+      options: {max-size: "20m", max-file: "5"}
+
+  # Shared code-execution sandbox: no internet, one fresh temp dir per request.
+  sandbox:
+    build: ./sandbox
+    restart: unless-stopped
+    networks:
+      - internal
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,exec
+    mem_limit: 2g
+    cpus: 1.5
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options: {max-size: "20m", max-file: "5"}
+
+networks:
+  internal:
+    internal: true
+
 volumes:
   pgdata:
+  agentdata:

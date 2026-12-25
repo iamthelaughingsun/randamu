@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"randamu/internal/admin"
+	"randamu/internal/agentproxy"
 	"randamu/internal/audit"
 	"randamu/internal/config"
 	"randamu/internal/db"
@@ -122,6 +123,20 @@ func run() error {
 			logger.Warn("ensure telegram admin user", "telegram_id", adminID, "error", err)
 		}
 	}
+	if cfg.AgentKey != "" {
+		if err := st.EnsureAgentClientKey(ctx, cfg.AgentKey); err != nil {
+			return fmt.Errorf("ensure agent client key: %w", err)
+		}
+	}
+	var agentHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		httpapi.WriteError(w, http.StatusServiceUnavailable, "agent is not configured")
+	})
+	if cfg.AgentURL != "" {
+		agentHandler, err = agentproxy.New(cfg.AgentURL, userHandler.Authenticate, st.UserEntitlement, logger)
+		if err != nil {
+			return fmt.Errorf("agent proxy: %w", err)
+		}
+	}
 
 	// Host-based routing:
 	//   randamu.crssr.ru          — сайт (и /admin/v1 для совместимости)
@@ -185,6 +200,10 @@ func run() error {
 				userHandler.ServeHTTP(w, r)
 				return
 			}
+			if strings.HasPrefix(path, "/agent/v1/") {
+				agentHandler.ServeHTTP(w, r)
+				return
+			}
 			appUI.ServeHTTP(w, r)
 		default:
 			switch {
@@ -201,6 +220,8 @@ func run() error {
 				adminUI.ServeHTTP(w, clone)
 			case strings.HasPrefix(path, "/app/v1/"):
 				userHandler.ServeHTTP(w, r)
+			case strings.HasPrefix(path, "/agent/v1/"):
+				agentHandler.ServeHTTP(w, r)
 			case path == "/" || path == "/index.html" || strings.HasPrefix(path, "/assets/"):
 				siteUI.ServeHTTP(w, r)
 			default:

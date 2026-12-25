@@ -33,5 +33,5 @@ jobs:
       - uses: actions/checkout@v4
       - name: Проверка боевого compose
         run: |
-          POSTGRES_PASSWORD=x RANDAMU_ADMIN_TOKEN=x RANDAMU_ENCRYPTION_KEY=x \
+          POSTGRES_PASSWORD=x RANDAMU_ADMIN_TOKEN=x RANDAMU_ENCRYPTION_KEY=x RANDAMU_AGENT_KEY=x \
             docker compose -f docker-compose.prod.yml config --quiet

@@ -98,6 +98,30 @@ randamu запоминает, сколько токенов он отдал за
 Админка: `PATCH /admin/v1/users/{id}` `{"rank":"user|premium|admin"}`, у провайдера поле
 `default_daily_tokens`, в пуле ключей виден владелец.
 
+## ИИ-агент
+
+В юзер-миниаппе три вкладки: **Агент**, **Сдать ключ**, **Мой API**. Агент доступен только
+тем, кто сдал хотя бы один активный ключ (premium/admin — всегда).
+
+- `agent/` — Python-сервис на [nanobot](https://github.com/HKUDS/nanobot) SDK: на каждого
+  пользователя свой `Nanobot` и свой workspace `/data/agent/users/<user_id>/workspace`
+  (файлы, память и сессии раздельны). LLM — через пул randamu (`/v1beta/openai`, внутренний
+  ключ `RANDAMU_AGENT_KEY` с рангом admin).
+- `sandbox/` — один общий Docker-контейнер для выполнения кода: сеть отключена (internal
+  network), non-root, read-only rootfs, лимиты CPU/RAM/времени; каждый запрос — свежий
+  `/tmp/job-*`, после выполнения каталог удаляется. В образе: python3 (python-docx, openpyxl,
+  python-pptx, reportlab, markdown), node, go, rust, gcc/g++, java, pandoc, zip.
+- Инструмент агента `sandbox_exec`: запускает команду в песочнице, возвращает stdout/stderr
+  и созданные файлы; файлы сохраняются в workspace пользователя. Так агент делает
+  md/docx/xlsx/pptx/pdf, собирает программы и упаковывает их в zip.
+- Go-шлюз: `app.randamu.crssr.ru/agent/v1/*` проверяет юзерскую сессию и право на агента,
+  проксирует в `agent` с `X-User-ID`; скачивание файлов — `GET /agent/v1/files/{path}`
+  только для владельца.
+
+Переменные: `RANDAMU_AGENT_URL` (внутренний адрес agent, по умолчанию `http://agent:8000`),
+`RANDAMU_AGENT_KEY` (клиентский ключ `rnd_…`, которым агент ходит в пул; создаётся
+автоматически при старте), `RANDAMU_LLM_MODEL` (по умолчанию `gemini-2.5-flash`).
+
 ## Возможности
 
 - Провайдеры как сущность: каждый ключ пула принадлежит провайдеру (`gemini`, `openai`),

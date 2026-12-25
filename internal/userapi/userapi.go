@@ -126,6 +126,12 @@ func (h *Handler) authenticate(r *http.Request) (domain.User, bool) {
 	return user, true
 }
 
+// Authenticate resolves the user session of a request. It is used by the Go
+// gateway to authorize proxying to the agent service.
+func (h *Handler) Authenticate(r *http.Request) (domain.User, bool) {
+	return h.authenticate(r)
+}
+
 func userFrom(r *http.Request) domain.User {
 	user, _ := r.Context().Value(ctxKey{}).(domain.User)
 	return user

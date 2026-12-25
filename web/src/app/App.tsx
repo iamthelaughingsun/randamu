@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { AppBar } from "@skeletonlabs/skeleton-react";
+import { AppBar, Tabs } from "@skeletonlabs/skeleton-react";
 import { ApiError, api, clearToken, getToken, saveToken } from "./api";
 import { getTelegramWebApp } from "./telegram";
+import Agent from "./Agent";
 import type { ClientKey, Entitlement, Provider, UpstreamKey, User } from "./types";
 
 const API_BASE = "https://api.randamu.crssr.ru";
@@ -11,6 +12,7 @@ const EXAMPLE_CURL = `curl ${API_BASE}/v1beta/models/gemini-2.5-flash:generateCo
   -d '{"contents":[{"parts":[{"text":"Привет"}]}]}'`;
 
 type Phase = "booting" | "ready" | "outside" | "error";
+type Tab = "agent" | "contribute" | "api";
 
 function fmt(n: number): string {
 	return n.toLocaleString("ru-RU");
@@ -18,6 +20,7 @@ function fmt(n: number): string {
 
 export default function App() {
 	const [phase, setPhase] = useState<Phase>("booting");
+	const [tab, setTab] = useState<Tab>("agent");
 	const [error, setError] = useState("");
 	const [user, setUser] = useState<User | null>(null);
 	const [keys, setKeys] = useState<ClientKey[]>([]);
@@ -163,6 +166,7 @@ export default function App() {
 	}
 
 	const unlimited = entitlement?.unlimited ?? false;
+	const agentAllowed = unlimited || (entitlement?.contributed_keys ?? 0) > 0;
 
 	return (
 		<div className="min-h-screen pb-8">
@@ -236,242 +240,274 @@ export default function App() {
 							</div>
 						)}
 
-						<section className="card preset-filled-surface-100-900 space-y-3 p-4">
-							<div className="flex flex-wrap items-center justify-between gap-2">
-								<h2 className="h4">Мой вклад</h2>
-								{entitlement && (
-									<span
-										className={`badge ${
-											entitlement.rank === "user" ? "preset-tonal" : "preset-filled-success-500"
-										}`}
-									>
-										{entitlement.rank === "premium"
-											? "premium"
-											: entitlement.rank === "admin"
-												? "admin"
-												: "участник"}
-									</span>
-								)}
-							</div>
+						<Tabs value={tab} onValueChange={(details) => setTab(details.value as Tab)}>
+							<Tabs.List>
+								<Tabs.Trigger value="agent">Агент</Tabs.Trigger>
+								<Tabs.Trigger value="contribute">Сдать ключ</Tabs.Trigger>
+								<Tabs.Trigger value="api">Мой API</Tabs.Trigger>
+								<Tabs.Indicator />
+							</Tabs.List>
 
-							{entitlement && (
-								<div className="space-y-2">
-									{unlimited ? (
-										<p className="text-sm">
-											Ваш ранг даёт <strong>безлимитный инференс</strong>.
+							<Tabs.Content value="agent" className="pt-4">
+								{agentAllowed ? (
+									<Agent />
+								) : (
+									<div className="card preset-filled-surface-100-900 space-y-3 p-4">
+										<h2 className="h4">Агент доступен после сдачи ключа</h2>
+										<p className="text-sm opacity-70">
+											Чтобы пользоваться ИИ-агентом, сдайте свой API-ключ провайдера в общий пул — во
+											вкладке «Сдать ключ». Premium и админы могут пользоваться агентом без этого.
 										</p>
-									) : (
-										<>
-											<p className="text-sm opacity-70">
-												Вы получаете 70% инференса сданных ключей, остальные 30% уходят в общий пул.
-											</p>
-											<div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-												<div>
-													<div className="opacity-60">Ключей в пуле</div>
-													<div className="text-base font-semibold">{entitlement.contributed_keys}</div>
-												</div>
-												<div>
-													<div className="opacity-60">Ёмкость сегодня</div>
-													<div className="text-base font-semibold">{fmt(entitlement.capacity_today)}</div>
-												</div>
-												<div>
-													<div className="opacity-60">Ваша доля (70%)</div>
-													<div className="text-base font-semibold">{fmt(entitlement.entitlement_today)}</div>
-												</div>
-												<div>
-													<div className="opacity-60">Осталось сегодня</div>
-													<div className="text-base font-semibold">{fmt(entitlement.remaining_today)}</div>
-												</div>
-											</div>
-											{entitlement.contributed_keys === 0 && (
-												<p className="text-sm text-warning-500">
-													Пока вы не сдали ни одного ключа, инференс недоступен. Добавьте свой API-ключ ниже.
-												</p>
-											)}
-										</>
-									)}
-								</div>
-							)}
+										<button type="button" className="btn preset-filled" onClick={() => setTab("contribute")}>
+											Сдать ключ
+										</button>
+									</div>
+								)}
+							</Tabs.Content>
 
-							<form className="space-y-3" onSubmit={contributeKey}>
-								<div className="grid gap-3 sm:grid-cols-2">
-									<label className="label">
-										<span className="label-text">Провайдер</span>
-										<select
-											className="select"
-											required
-											value={upForm.provider_id}
-											onChange={(e) => setUpForm({ ...upForm, provider_id: e.target.value })}
-										>
-											<option value="" disabled>
-												Выберите провайдера
-											</option>
-											{providers.map((p) => (
-												<option key={p.id} value={p.id}>
-													{p.name} ({p.kind})
-												</option>
-											))}
-										</select>
-									</label>
-									<label className="label">
-										<span className="label-text">Название</span>
-										<input
-											className="input"
-											placeholder="мой ключ"
-											maxLength={100}
-											value={upForm.label}
-											onChange={(e) => setUpForm({ ...upForm, label: e.target.value })}
-										/>
-									</label>
-								</div>
-								<label className="label">
-									<span className="label-text">API-ключ провайдера</span>
-									<input
-										className="input"
-										type="password"
-										required
-										autoComplete="off"
-										placeholder="AIza… / gsk_…"
-										value={upForm.api_key}
-										onChange={(e) => setUpForm({ ...upForm, api_key: e.target.value })}
-									/>
-								</label>
-								<p className="text-xs opacity-60">
-									Ключ проверяется запросом к провайдеру, шифруется и попадает в общий пул. Забрать его
-									обратно из приложения нельзя — только убрать из пула.
-								</p>
-								{upError && <p className="text-sm text-error-500">{upError}</p>}
-								<button type="submit" className="btn preset-filled" disabled={upBusy || !upForm.provider_id}>
-									{upBusy ? "Проверка ключа…" : "Сдать ключ в пул"}
-								</button>
-							</form>
-
-							{upstreamKeys.length > 0 && (
-								<ul className="space-y-2">
-									{upstreamKeys.map((k) => (
-										<li key={k.id} className="rounded-container space-y-2 preset-tonal p-3">
-											<div className="flex flex-wrap items-center justify-between gap-2">
-												<div>
-													<div className="font-semibold">
-														{k.provider_name} · {k.label || "без названия"}
-													</div>
-													<code className="code text-xs">{k.fingerprint.slice(0, 12)}…</code>
-												</div>
-												<span
-													className={`badge ${
-														k.status === "active"
-															? "preset-filled-success-500"
-															: k.status === "invalid"
-																? "preset-filled-error-500"
-																: "preset-tonal"
-													}`}
-												>
-													{k.status}
-												</span>
-											</div>
-											<div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-												<span className="opacity-70">
-													сегодня: {fmt(k.tokens_today)} / {k.capacity_today ? fmt(k.capacity_today) : "∞"} токенов
-												</span>
-												<button
-													type="button"
-													className="btn btn-xs preset-outlined-error-500"
-													onClick={() => void removeUpstreamKey(k)}
-												>
-													Убрать из пула
-												</button>
-											</div>
-										</li>
-									))}
-								</ul>
-							)}
-						</section>
-
-						<section className="card preset-filled-surface-100-900 space-y-3 p-4">
-							<div className="flex items-center justify-between gap-2">
-								<h2 className="h4">Подключение</h2>
-								<button type="button" className="btn btn-sm preset-tonal" onClick={() => void copy(API_BASE)}>
-									Копировать URL
-								</button>
-							</div>
-							<p className="text-sm opacity-70">
-								Базовый URL API: <code className="code">{API_BASE}</code>
-							</p>
-							<p className="text-sm opacity-70">
-								Gemini-совместимые запросы — на корень базового URL с заголовком{" "}
-								<code className="code">x-goog-api-key: rnd_…</code>. OpenAI-совместимые —
-								<code className="code">/openai/&lt;provider&gt;/v1/…</code> с{" "}
-								<code className="code">Authorization: Bearer rnd_…</code>.
-							</p>
-							<pre className="code block overflow-x-auto p-3 text-xs select-all">{EXAMPLE_CURL}</pre>
-						</section>
-
-						<section className="card preset-filled-surface-100-900 space-y-4 p-4">
-							<h2 className="h4">Мои ключи</h2>
-							<form className="flex flex-wrap items-end gap-2" onSubmit={createKey}>
-								<label className="label min-w-48 flex-1">
-									<span className="label-text">Название нового ключа</span>
-									<input
-										className="input"
-										placeholder="laptop"
-										maxLength={100}
-										value={name}
-										onChange={(e) => setName(e.target.value)}
-									/>
-								</label>
-								<button type="submit" className="btn preset-filled" disabled={busy}>
-									{busy ? "Создание…" : "Создать ключ"}
-								</button>
-							</form>
-
-							{keys.length === 0 && <p className="text-sm opacity-60">Ключей пока нет — создайте первый.</p>}
-
-							<ul className="space-y-3">
-								{keys.map((k) => (
-									<li key={k.id} className="rounded-container space-y-2 preset-tonal p-3">
-										<div className="flex flex-wrap items-center justify-between gap-2">
-											<div>
-												<div className="font-semibold">{k.name || "без названия"}</div>
-												<code className="code text-xs">{k.prefix}…</code>
-											</div>
-											{k.revoked_at ? (
-												<span className="badge preset-filled-error-500">отозван</span>
-											) : (
-												<span className="badge preset-filled-success-500">активен</span>
-											)}
-										</div>
-										<div className="grid grid-cols-3 gap-2 text-xs">
-											<div>
-												<div className="opacity-60">Запросов сегодня</div>
-												<div className="font-semibold">{k.requests_today}</div>
-											</div>
-											<div>
-												<div className="opacity-60">Токенов сегодня</div>
-												<div className="font-semibold">{fmt(k.tokens_today)}</div>
-											</div>
-											<div>
-												<div className="opacity-60">Токенов за месяц</div>
-												<div className="font-semibold">{fmt(k.tokens_this_month)}</div>
-											</div>
-										</div>
-										<div className="flex flex-wrap items-center justify-between gap-2">
-											<span className="text-xs opacity-50">
-												создан {new Date(k.created_at).toLocaleDateString("ru-RU")}
+							<Tabs.Content value="contribute" className="space-y-4 pt-4">
+								<section className="card preset-filled-surface-100-900 space-y-3 p-4">
+									<div className="flex flex-wrap items-center justify-between gap-2">
+										<h2 className="h4">Мой вклад</h2>
+										{entitlement && (
+											<span
+												className={`badge ${
+													entitlement.rank === "user" ? "preset-tonal" : "preset-filled-success-500"
+												}`}
+											>
+												{entitlement.rank === "premium"
+													? "premium"
+													: entitlement.rank === "admin"
+														? "admin"
+														: "участник"}
 											</span>
-											{!k.revoked_at && (
-												<button
-													type="button"
-													className="btn btn-xs preset-outlined-error-500"
-													onClick={() => void revoke(k)}
-												>
-													Отозвать
-												</button>
+										)}
+									</div>
+
+									{entitlement && (
+										<div className="space-y-2">
+											{unlimited ? (
+												<p className="text-sm">
+													Ваш ранг даёт <strong>безлимитный инференс</strong>.
+												</p>
+											) : (
+												<>
+													<p className="text-sm opacity-70">
+														Вы получаете 70% инференса сданных ключей, остальные 30% уходят в общий пул.
+													</p>
+													<div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+														<div>
+															<div className="opacity-60">Ключей в пуле</div>
+															<div className="text-base font-semibold">{entitlement.contributed_keys}</div>
+														</div>
+														<div>
+															<div className="opacity-60">Ёмкость сегодня</div>
+															<div className="text-base font-semibold">{fmt(entitlement.capacity_today)}</div>
+														</div>
+														<div>
+															<div className="opacity-60">Ваша доля (70%)</div>
+															<div className="text-base font-semibold">{fmt(entitlement.entitlement_today)}</div>
+														</div>
+														<div>
+															<div className="opacity-60">Осталось сегодня</div>
+															<div className="text-base font-semibold">{fmt(entitlement.remaining_today)}</div>
+														</div>
+													</div>
+													{entitlement.contributed_keys === 0 && (
+														<p className="text-sm text-warning-500">
+															Пока вы не сдали ни одного ключа, инференс и агент недоступны. Добавьте свой
+															API-ключ ниже.
+														</p>
+													)}
+												</>
 											)}
 										</div>
-									</li>
-								))}
-							</ul>
-						</section>
+									)}
+
+									<form className="space-y-3" onSubmit={contributeKey}>
+										<div className="grid gap-3 sm:grid-cols-2">
+											<label className="label">
+												<span className="label-text">Провайдер</span>
+												<select
+													className="select"
+													required
+													value={upForm.provider_id}
+													onChange={(e) => setUpForm({ ...upForm, provider_id: e.target.value })}
+												>
+													<option value="" disabled>
+														Выберите провайдера
+													</option>
+													{providers.map((p) => (
+														<option key={p.id} value={p.id}>
+															{p.name} ({p.kind})
+														</option>
+													))}
+												</select>
+											</label>
+											<label className="label">
+												<span className="label-text">Название</span>
+												<input
+													className="input"
+													placeholder="мой ключ"
+													maxLength={100}
+													value={upForm.label}
+													onChange={(e) => setUpForm({ ...upForm, label: e.target.value })}
+												/>
+											</label>
+										</div>
+										<label className="label">
+											<span className="label-text">API-ключ провайдера</span>
+											<input
+												className="input"
+												type="password"
+												required
+												autoComplete="off"
+												placeholder="AIza… / gsk_…"
+												value={upForm.api_key}
+												onChange={(e) => setUpForm({ ...upForm, api_key: e.target.value })}
+											/>
+										</label>
+										<p className="text-xs opacity-60">
+											Ключ проверяется запросом к провайдеру, шифруется и попадает в общий пул. Забрать
+											его обратно из приложения нельзя — только убрать из пула.
+										</p>
+										{upError && <p className="text-sm text-error-500">{upError}</p>}
+										<button type="submit" className="btn preset-filled" disabled={upBusy || !upForm.provider_id}>
+											{upBusy ? "Проверка ключа…" : "Сдать ключ в пул"}
+										</button>
+									</form>
+
+									{upstreamKeys.length > 0 && (
+										<ul className="space-y-2">
+											{upstreamKeys.map((k) => (
+												<li key={k.id} className="rounded-container space-y-2 preset-tonal p-3">
+													<div className="flex flex-wrap items-center justify-between gap-2">
+														<div>
+															<div className="font-semibold">
+																{k.provider_name} · {k.label || "без названия"}
+															</div>
+															<code className="code text-xs">{k.fingerprint.slice(0, 12)}…</code>
+														</div>
+														<span
+															className={`badge ${
+																k.status === "active"
+																	? "preset-filled-success-500"
+																	: k.status === "invalid"
+																		? "preset-filled-error-500"
+																		: "preset-tonal"
+															}`}
+														>
+															{k.status}
+														</span>
+													</div>
+													<div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+														<span className="opacity-70">
+															сегодня: {fmt(k.tokens_today)} / {k.capacity_today ? fmt(k.capacity_today) : "∞"}{" "}
+															токенов
+														</span>
+														<button
+															type="button"
+															className="btn btn-xs preset-outlined-error-500"
+															onClick={() => void removeUpstreamKey(k)}
+														>
+															Убрать из пула
+														</button>
+													</div>
+												</li>
+											))}
+										</ul>
+									)}
+								</section>
+							</Tabs.Content>
+
+							<Tabs.Content value="api" className="space-y-4 pt-4">
+								<section className="card preset-filled-surface-100-900 space-y-3 p-4">
+									<div className="flex items-center justify-between gap-2">
+										<h2 className="h4">Подключение</h2>
+										<button type="button" className="btn btn-sm preset-tonal" onClick={() => void copy(API_BASE)}>
+											Копировать URL
+										</button>
+									</div>
+									<p className="text-sm opacity-70">
+										Базовый URL API: <code className="code">{API_BASE}</code>
+									</p>
+									<p className="text-sm opacity-70">
+										Gemini-совместимые запросы — на корень базового URL с заголовком{" "}
+										<code className="code">x-goog-api-key: rnd_…</code>. OpenAI-совместимые —
+										<code className="code">/openai/&lt;provider&gt;/v1/…</code> с{" "}
+										<code className="code">Authorization: Bearer rnd_…</code>.
+									</p>
+									<pre className="code block overflow-x-auto p-3 text-xs select-all">{EXAMPLE_CURL}</pre>
+								</section>
+
+								<section className="card preset-filled-surface-100-900 space-y-4 p-4">
+									<h2 className="h4">Мои ключи</h2>
+									<form className="flex flex-wrap items-end gap-2" onSubmit={createKey}>
+										<label className="label min-w-48 flex-1">
+											<span className="label-text">Название нового ключа</span>
+											<input
+												className="input"
+												placeholder="laptop"
+												maxLength={100}
+												value={name}
+												onChange={(e) => setName(e.target.value)}
+											/>
+										</label>
+										<button type="submit" className="btn preset-filled" disabled={busy}>
+											{busy ? "Создание…" : "Создать ключ"}
+										</button>
+									</form>
+
+									{keys.length === 0 && <p className="text-sm opacity-60">Ключей пока нет — создайте первый.</p>}
+
+									<ul className="space-y-3">
+										{keys.map((k) => (
+											<li key={k.id} className="rounded-container space-y-2 preset-tonal p-3">
+												<div className="flex flex-wrap items-center justify-between gap-2">
+													<div>
+														<div className="font-semibold">{k.name || "без названия"}</div>
+														<code className="code text-xs">{k.prefix}…</code>
+													</div>
+													{k.revoked_at ? (
+														<span className="badge preset-filled-error-500">отозван</span>
+													) : (
+														<span className="badge preset-filled-success-500">активен</span>
+													)}
+												</div>
+												<div className="grid grid-cols-3 gap-2 text-xs">
+													<div>
+														<div className="opacity-60">Запросов сегодня</div>
+														<div className="font-semibold">{k.requests_today}</div>
+													</div>
+													<div>
+														<div className="opacity-60">Токенов сегодня</div>
+														<div className="font-semibold">{fmt(k.tokens_today)}</div>
+													</div>
+													<div>
+														<div className="opacity-60">Токенов за месяц</div>
+														<div className="font-semibold">{fmt(k.tokens_this_month)}</div>
+													</div>
+												</div>
+												<div className="flex flex-wrap items-center justify-between gap-2">
+													<span className="text-xs opacity-50">
+														создан {new Date(k.created_at).toLocaleDateString("ru-RU")}
+													</span>
+													{!k.revoked_at && (
+														<button
+															type="button"
+															className="btn btn-xs preset-outlined-error-500"
+															onClick={() => void revoke(k)}
+														>
+															Отозвать
+														</button>
+													)}
+												</div>
+											</li>
+										))}
+									</ul>
+								</section>
+							</Tabs.Content>
+						</Tabs>
 
 						{error && <p className="text-sm text-error-500">{error}</p>}
 					</>

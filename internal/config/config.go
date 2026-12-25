@@ -39,6 +39,10 @@ type Config struct {
 	TelegramBotToken      string
 	TelegramAdminBotToken string
 	TelegramAdminIDs      []int64
+	// AI agent service: AgentURL is the internal agent base URL, AgentKey is
+	// the randamu client key the agent uses to call the LLM pool.
+	AgentURL string
+	AgentKey string
 }
 
 // Load reads configuration from the environment. Malformed values are an
@@ -83,6 +87,8 @@ func Load() (Config, error) {
 	if cfg.TelegramAdminIDs, err = envInt64List("RANDAMU_TELEGRAM_ADMINS"); err != nil {
 		return Config{}, err
 	}
+	cfg.AgentURL = strings.TrimRight(strings.TrimSpace(os.Getenv("RANDAMU_AGENT_URL")), "/")
+	cfg.AgentKey = strings.TrimSpace(os.Getenv("RANDAMU_AGENT_KEY"))
 
 	var errs []error
 	if cfg.MaxAttempts, err = envInt("RANDAMU_MAX_ATTEMPTS", cfg.MaxAttempts); err != nil {

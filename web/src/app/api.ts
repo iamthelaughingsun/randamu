@@ -20,7 +20,7 @@ export class ApiError extends Error {
 	}
 }
 
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function request<T>(prefix: string, path: string, init: RequestInit = {}): Promise<T> {
 	const headers = new Headers(init.headers);
 	const token = getToken();
 	if (token) {
@@ -29,7 +29,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 	if (init.body) {
 		headers.set("Content-Type", "application/json");
 	}
-	const resp = await fetch(`/app/v1${path}`, { ...init, headers });
+	const resp = await fetch(`${prefix}${path}`, { ...init, headers });
 	if (resp.status === 204) {
 		return undefined as T;
 	}
@@ -47,4 +47,33 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 		throw new ApiError(resp.status, envelope?.error?.message ?? `HTTP ${resp.status}`);
 	}
 	return data as T;
+}
+
+export function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+	return request<T>("/app/v1", path, init);
+}
+
+export function agentApi<T>(path: string, init: RequestInit = {}): Promise<T> {
+	return request<T>("/agent/v1", path, init);
+}
+
+export async function downloadAgentFile(path: string): Promise<void> {
+	const headers = new Headers();
+	const token = getToken();
+	if (token) {
+		headers.set("Authorization", `Bearer ${token}`);
+	}
+	const resp = await fetch(`/agent/v1/files/${path.split("/").map(encodeURIComponent).join("/")}`, { headers });
+	if (!resp.ok) {
+		throw new ApiError(resp.status, `HTTP ${resp.status}`);
+	}
+	const blob = await resp.blob();
+	const url = URL.createObjectURL(blob);
+	const a = document.createElement("a");
+	a.href = url;
+	a.download = path.split("/").pop() ?? "file";
+	document.body.appendChild(a);
+	a.click();
+	a.remove();
+	URL.revokeObjectURL(url);
 }
