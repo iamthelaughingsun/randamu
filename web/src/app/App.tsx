@@ -3,6 +3,7 @@ import { Tabs } from "@base-ui/react/tabs";
 import { ApiError, api, clearToken, getToken, saveToken } from "./api";
 import { getTelegramWebApp } from "./telegram";
 import Agent from "./Agent";
+import Mascot from "./Mascot";
 import type { ClientKey, Entitlement, Provider, UpstreamKey, User } from "./types";
 
 const API_BASE = "https://api.randamu.crssr.ru";
@@ -19,7 +20,7 @@ function fmt(n: number): string {
 }
 
 function Robot({ className = "" }: { className?: string }) {
-	return <img className={className} src="/assets/mascot-apple.webp" alt="" aria-hidden="true" />;
+	return <Mascot className={className} />;
 }
 
 export default function App() {
@@ -182,7 +183,7 @@ export default function App() {
 			<header className="user-app-header">
 				<div className="user-app-toolbar">
 					<div>
-						<span className="brand-name text-xl font-bold"><Robot className="brand-robot" /> randamu<span className="brand-star" aria-hidden="true">✦</span></span>
+						<span className="brand-name text-xl font-bold"><Robot className="brand-robot" /> randamu</span>
 					</div>
 					<div>
 						<span className="text-sm opacity-60">{user ? user.name || "аккаунт" : ""}</span>

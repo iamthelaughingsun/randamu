@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import Mascot from "./Mascot";
 import { agentApi, downloadAgentFile } from "./api";
 
 interface Message {
@@ -96,20 +97,21 @@ export default function Agent() {
 		<div className="space-y-4">
 			<section className="chat-card card preset-filled-surface-100-900 flex flex-col gap-3 p-4">
 				<div className="flex items-center justify-between gap-2">
-					<div className="chat-heading"><img src="/assets/mascot-apple.webp" alt="" aria-hidden="true" /><div><h2 className="h4">Твой ИИ-агент</h2><p>Поможет с любой задачей</p></div></div>
-					<button type="button" className="btn btn-sm preset-tonal" onClick={() => void reset()}>
+					<div className="chat-heading"><div><h2 className="h4">Агент</h2><p>Чат и файлы</p></div></div>
+					<button type="button" className="btn btn-sm preset-tonal" disabled={busy || messages.length === 0} onClick={() => void reset()}>
 						Очистить чат
 					</button>
 				</div>
 
 				<div className="chat-messages max-h-[55vh] min-h-40 space-y-3 overflow-y-auto pr-1" aria-live="polite" aria-label="Сообщения чата">
 					{messages.length === 0 && (
-						<div className="chat-welcome"><img src="/assets/mascot-apple.webp" alt="" aria-hidden="true" /><span className="pixel-label">ВАШ ПОМОЩНИК</span><h3>Привет! Что создадим?</h3><p>Попросите меня собрать презентацию, подготовить отчёт или написать программу. Готовые файлы появятся ниже.</p></div>
+						<div className="chat-welcome"><Mascot className="chat-mascot" /><h3>Чем помочь?</h3><p>Задайте вопрос или опишите задачу. Файлы, созданные агентом, появятся ниже.</p></div>
 					)}
 					{messages.map((m, i) => (
 						<div
 							key={i}
-							className={`rounded-container max-w-[92%] p-3 text-sm whitespace-pre-wrap ${
+							aria-label={m.role === "user" ? "Вы" : "Агент"}
+							className={`chat-message rounded-container max-w-[92%] p-3 text-sm whitespace-pre-wrap ${
 								m.role === "user" ? "ml-auto preset-filled" : "preset-tonal"
 							}`}
 						>
@@ -124,7 +126,7 @@ export default function Agent() {
 					<div ref={endRef} />
 				</div>
 
-				{error && <p className="text-sm text-error-500">{error}</p>}
+				{error && <p className="text-sm text-error-500" role="alert">{error}</p>}
 
 				<form className="chat-composer flex items-end gap-2" onSubmit={send}>
 					<textarea
@@ -135,7 +137,7 @@ export default function Agent() {
 						value={input}
 						onChange={(e) => setInput(e.target.value)}
 						onKeyDown={(e) => {
-							if (e.key === "Enter" && !e.shiftKey) {
+							if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
 								e.preventDefault();
 								void send(e);
 							}
@@ -145,6 +147,7 @@ export default function Agent() {
 						{busy ? "…" : "Отправить"}
 					</button>
 				</form>
+				<p className="chat-hint">Enter — отправить · Shift + Enter — новая строка</p>
 			</section>
 
 			<section className="files-card card preset-filled-surface-100-900 space-y-3 p-4">
