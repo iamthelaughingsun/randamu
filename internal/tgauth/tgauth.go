@@ -1,0 +1,148 @@
+// Package tgauth validates Telegram Mini App initData and issues/verifies the
+// session tokens used by the admin and user APIs.
+package tgauth
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Role is the kind of session a token grants.
+type Role string
+
+const (
+	RoleAdmin Role = "admin"
+	RoleUser  Role = "user"
+)
+
+// User is the Telegram account from initData.
+type User struct {
+	ID        int64  `json:"id"`
+	Username  string `json:"username,omitempty"`
+	FirstName string `json:"first_name,omitempty"`
+	LastName  string `json:"last_name,omitempty"`
+}
+
+// ValidateInitData checks Telegram WebApp initData as documented in
+// https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app:
+// HMAC-SHA256 of the sorted key=value lines with a key derived from the bot
+// token, plus an auth_date freshness check.
+func ValidateInitData(initData, botToken string, now time.Time, maxAge time.Duration) (User, error) {
+	var user User
+	if strings.TrimSpace(initData) == "" {
+		return user, errors.New("empty init data")
+	}
+	values, err := url.ParseQuery(initData)
+	if err != nil {
+		return user, err
+	}
+	gotHash := values.Get("hash")
+	if gotHash == "" {
+		return user, errors.New("missing hash")
+	}
+	values.Del("hash")
+
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var check strings.Builder
+	for i, k := range keys {
+		if i > 0 {
+			check.WriteByte('\n')
+		}
+		check.WriteString(k)
+		check.WriteByte('=')
+		check.WriteString(values.Get(k))
+	}
+	secret := hmacSHA256([]byte("WebAppData"), []byte(botToken))
+	expected := hex.EncodeToString(hmacSHA256(secret, []byte(check.String())))
+	if subtle.ConstantTimeCompare([]byte(gotHash), []byte(expected)) != 1 {
+		return user, errors.New("hash mismatch")
+	}
+
+	authDate, err := strconv.ParseInt(values.Get("auth_date"), 10, 64)
+	if err != nil {
+		return user, errors.New("invalid auth_date")
+	}
+	if now.Sub(time.Unix(authDate, 0)) > maxAge {
+		return user, errors.New("init data is too old")
+	}
+	if err := json.Unmarshal([]byte(values.Get("user")), &user); err != nil || user.ID == 0 {
+		return user, errors.New("invalid user payload")
+	}
+	return user, nil
+}
+
+func hmacSHA256(key, data []byte) []byte {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(data)
+	return mac.Sum(nil)
+}
+
+// Sessions issues and verifies stateless session tokens. Tokens are HMAC
+// signed with a key derived from the admin token, so rotating the admin token
+// revokes every Telegram session.
+type Sessions struct {
+	key []byte
+}
+
+// NewSessions derives the session signing key from secret.
+func NewSessions(secret string) *Sessions {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("randamu-telegram-session"))
+	return &Sessions{key: mac.Sum(nil)}
+}
+
+// Issue returns a signed token for the role and subject, valid until expires.
+func (s *Sessions) Issue(role Role, subject int64, expires time.Time) string {
+	payload := base64.RawURLEncoding.EncodeToString(
+		[]byte(fmt.Sprintf("%s:%d:%d", role, subject, expires.Unix())))
+	mac := hmac.New(sha256.New, s.key)
+	mac.Write([]byte(payload))
+	return "tgs." + payload + "." + hex.EncodeToString(mac.Sum(nil))
+}
+
+// Verify checks token signature and expiry and returns its role and subject.
+func (s *Sessions) Verify(token string, now time.Time) (Role, int64, bool) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 || parts[0] != "tgs" {
+		return "", 0, false
+	}
+	mac := hmac.New(sha256.New, s.key)
+	mac.Write([]byte(parts[1]))
+	expected := hex.EncodeToString(mac.Sum(nil))
+	if subtle.ConstantTimeCompare([]byte(parts[2]), []byte(expected)) != 1 {
+		return "", 0, false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", 0, false
+	}
+	fields := strings.Split(string(raw), ":")
+	if len(fields) != 3 {
+		return "", 0, false
+	}
+	role := Role(fields[0])
+	if role != RoleAdmin && role != RoleUser {
+		return "", 0, false
+	}
+	subject, err1 := strconv.ParseInt(fields[1], 10, 64)
+	expires, err2 := strconv.ParseInt(fields[2], 10, 64)
+	if err1 != nil || err2 != nil || now.Unix() >= expires {
+		return "", 0, false
+	}
+	return role, subject, true
+}

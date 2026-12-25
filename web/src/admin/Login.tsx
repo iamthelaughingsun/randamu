@@ -1,7 +1,15 @@
 import { useState, type FormEvent } from "react";
 import { api, clearToken, saveToken } from "./api";
 
-export default function Login({ onLogin }: { onLogin: (token: string) => void }) {
+export default function Login({
+	onLogin,
+	telegramError,
+	inTelegram,
+}: {
+	onLogin: (token: string) => void;
+	telegramError?: string;
+	inTelegram?: boolean;
+}) {
 	const [token, setToken] = useState("");
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -33,6 +41,10 @@ export default function Login({ onLogin }: { onLogin: (token: string) => void })
 					<h1 className="h2">randamu</h1>
 					<p className="opacity-60">Панель администратора</p>
 				</header>
+				{inTelegram && (
+					<p className="text-sm opacity-70">Открыто в Telegram — вход выполняется автоматически.</p>
+				)}
+				{telegramError && <p className="text-sm text-error-500">{telegramError}</p>}
 				<label className="label">
 					<span className="label-text">Admin token</span>
 					<input

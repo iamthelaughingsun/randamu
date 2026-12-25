@@ -61,6 +61,7 @@ type Handler struct {
 	token string
 	log   *slog.Logger
 	mux   *http.ServeMux
+	tg    *telegramAuth
 }
 
 // New builds the admin handler and registers its routes.
@@ -92,17 +93,18 @@ func New(st Store, box *secrets.Box, adminToken string, log *slog.Logger) *Handl
 
 	h.mux.HandleFunc("GET /admin/v1/stats", h.stats)
 	h.mux.HandleFunc("GET /admin/v1/logs", h.listLogs)
+	h.mux.HandleFunc("POST /admin/v1/auth/telegram", h.telegramAuth)
 	return h
 }
 
-// ServeHTTP serves the embedded admin UI for plain GET requests and enforces
-// the admin bearer token on the /admin/v1 API.
+// ServeHTTP enforces the admin token (or a Telegram admin session) on the
+// /admin/v1 API. The admin UI itself is served by internal/webui.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/admin/v1/") {
-		h.serveUI(w, r)
+	if r.Method == http.MethodPost && r.URL.Path == "/admin/v1/auth/telegram" {
+		h.mux.ServeHTTP(w, r)
 		return
 	}
-	if !tokenEqual(httpapi.APIKey(r), h.token) {
+	if !h.authorized(httpapi.APIKey(r)) {
 		httpapi.WriteError(w, http.StatusUnauthorized, "valid admin token required")
 		return
 	}

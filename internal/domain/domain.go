@@ -11,10 +11,11 @@ import (
 // User is an account that owns client API keys and may have contributed
 // upstream API keys to the shared pool.
 type User struct {
-	ID        uuid.UUID `json:"id"`
-	Email     string    `json:"email"`
-	Name      string    `json:"name"`
-	CreatedAt time.Time `json:"created_at"`
+	ID         uuid.UUID `json:"id"`
+	Email      string    `json:"email"`
+	Name       string    `json:"name"`
+	CreatedAt  time.Time `json:"created_at"`
+	TelegramID *int64    `json:"telegram_id,omitempty"`
 }
 
 // ClientKeyLimits are the per-key quotas. Zero means "no limit"; RPM = 0

@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -22,6 +24,8 @@ import (
 	"randamu/internal/registry"
 	"randamu/internal/secrets"
 	"randamu/internal/store"
+	"randamu/internal/userapi"
+	"randamu/internal/webui"
 )
 
 func main() {
@@ -108,24 +112,99 @@ func run() error {
 	}
 
 	adminHandler := admin.New(st, box, cfg.AdminToken, logger)
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok\n"))
+	adminHandler.SetTelegram(admin.TelegramConfig{
+		BotToken: cfg.TelegramBotToken,
+		AdminIDs: cfg.TelegramAdminIDs,
 	})
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		pingCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		if err := dbPool.Ping(pingCtx); err != nil {
-			httpapi.WriteError(w, http.StatusServiceUnavailable, "database unavailable")
+	userHandler := userapi.New(st, cfg.AdminToken, cfg.TelegramBotToken, logger)
+
+	// Host-based routing:
+	//   randamu.crssr.ru          — сайт (и /admin/v1 для совместимости)
+	//   api.randamu.crssr.ru      — стандартное API (прокси)
+	//   api.admin.randamu.crssr.ru — админское API (/admin/v1)
+	//   admin.randamu.crssr.ru    — миниапп админки (+ /admin/v1 same-origin)
+	//   app.randamu.crssr.ru      — миниапп пользователя (+ /app/v1 same-origin)
+	// Неизвестный Host (localhost, тесты) обслуживает всё на одном адресе.
+	health := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/healthz":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok\n"))
+		case "/readyz":
+			pingCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			defer cancel()
+			if err := dbPool.Ping(pingCtx); err != nil {
+				httpapi.WriteError(w, http.StatusServiceUnavailable, "database unavailable")
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	siteUI := webui.Page("index.html")
+	adminUI := webui.Page("admin.html")
+	appUI := webui.Page("app.html")
+	isHealth := func(path string) bool { return path == "/healthz" || path == "/readyz" }
+
+	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		host = strings.ToLower(host)
+		path := r.URL.Path
+
+		if isHealth(path) {
+			health.ServeHTTP(w, r)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok\n"))
+		switch host {
+		case "api.randamu.crssr.ru":
+			proxyHandler.ServeHTTP(w, r)
+		case "api.admin.randamu.crssr.ru":
+			if strings.HasPrefix(path, "/admin/v1/") {
+				adminHandler.ServeHTTP(w, r)
+				return
+			}
+			http.NotFound(w, r)
+		case "admin.randamu.crssr.ru":
+			if strings.HasPrefix(path, "/admin/v1/") {
+				adminHandler.ServeHTTP(w, r)
+				return
+			}
+			adminUI.ServeHTTP(w, r)
+		case "app.randamu.crssr.ru":
+			if strings.HasPrefix(path, "/app/v1/") {
+				userHandler.ServeHTTP(w, r)
+				return
+			}
+			appUI.ServeHTTP(w, r)
+		default:
+			switch {
+			case strings.HasPrefix(path, "/admin/v1/"):
+				adminHandler.ServeHTTP(w, r)
+			case path == "/admin" || path == "/admin/" || strings.HasPrefix(path, "/admin/"):
+				if host == "randamu.crssr.ru" {
+					http.Redirect(w, r, "https://admin.randamu.crssr.ru/", http.StatusFound)
+					return
+				}
+				// Локальная разработка: отдаём админку по старому пути.
+				clone := r.Clone(r.Context())
+				clone.URL.Path = "/"
+				adminUI.ServeHTTP(w, clone)
+			case strings.HasPrefix(path, "/app/v1/"):
+				userHandler.ServeHTTP(w, r)
+			case path == "/" || path == "/index.html" || strings.HasPrefix(path, "/assets/"):
+				siteUI.ServeHTTP(w, r)
+			default:
+				proxyHandler.ServeHTTP(w, r)
+			}
+		}
 	})
-	mux.Handle("/admin/", adminHandler)
-	mux.Handle("/", proxyHandler)
+	mux := http.NewServeMux()
+	mux.Handle("/", root)
 
 	handler := httpapi.RequestID(httpapi.AccessLog(logger, httpapi.Recover(logger, mux)))
 

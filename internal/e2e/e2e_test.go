@@ -5,15 +5,20 @@ package e2e_test
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -32,6 +37,8 @@ import (
 	"randamu/internal/registry"
 	"randamu/internal/secrets"
 	"randamu/internal/store"
+	"randamu/internal/tgauth"
+	"randamu/internal/userapi"
 )
 
 const adminToken = "e2e-admin-token"
@@ -75,6 +82,9 @@ func TestE2E(t *testing.T) {
 	})
 	t.Run("SSE stream usage is audited", func(t *testing.T) {
 		testSSEUsageAudit(t, dbPool, box)
+	})
+	t.Run("user mini app self-service", func(t *testing.T) {
+		testUserMiniApp(t, dbPool)
 	})
 }
 
@@ -737,5 +747,142 @@ func testSSEUsageAudit(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 	}
 	if prompt == nil || *prompt != 21 || total == nil || *total != 42 {
 		t.Fatalf("audited stream tokens = %v/%v, want 21/42", prompt, total)
+	}
+}
+
+func signedInitDataE2E(t *testing.T, botToken string, user tgauth.User, authDate int64) string {
+	t.Helper()
+	userJSON, err := json.Marshal(user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := url.Values{}
+	values.Set("auth_date", strconv.FormatInt(authDate, 10))
+	values.Set("user", string(userJSON))
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	lines := make([]string, 0, len(keys))
+	for _, k := range keys {
+		lines = append(lines, k+"="+values.Get(k))
+	}
+	mac := hmac.New(sha256.New, []byte("WebAppData"))
+	mac.Write([]byte(botToken))
+	secret := mac.Sum(nil)
+	mac = hmac.New(sha256.New, secret)
+	mac.Write([]byte(strings.Join(lines, "\n")))
+	values.Set("hash", hex.EncodeToString(mac.Sum(nil)))
+	return values.Encode()
+}
+
+func testUserMiniApp(t *testing.T, dbPool *pgxpool.Pool) {
+	truncate(t, dbPool)
+	const botToken = "123456:E2E-BOT"
+	srv := httptest.NewServer(userapi.New(store.New(dbPool), adminToken, botToken, testLogger()))
+	defer srv.Close()
+
+	call := func(method, path, token, body string) (int, []byte) {
+		req, err := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, data
+	}
+	login := func(tgID int64, name string) (string, domain.User) {
+		init := signedInitDataE2E(t, botToken, tgauth.User{ID: tgID, FirstName: name}, time.Now().Unix())
+		status, body := call(http.MethodPost, "/app/v1/auth/telegram", "",
+			fmt.Sprintf(`{"init_data":%q}`, init))
+		if status != http.StatusOK {
+			t.Fatalf("telegram login: status %d, body %s", status, body)
+		}
+		var payload struct {
+			Token string      `json:"token"`
+			User  domain.User `json:"user"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatal(err)
+		}
+		return payload.Token, payload.User
+	}
+
+	if status, _ := call(http.MethodGet, "/app/v1/me", "", ""); status != http.StatusUnauthorized {
+		t.Fatalf("anonymous /me: status %d", status)
+	}
+	if status, _ := call(http.MethodPost, "/app/v1/auth/telegram", "", `{"init_data":"bad"}`); status != http.StatusUnauthorized {
+		t.Fatalf("bad init data: status %d", status)
+	}
+
+	ownerToken, owner := login(777001, "Owner")
+	if owner.TelegramID == nil || *owner.TelegramID != 777001 || owner.Name != "Owner" {
+		t.Fatalf("owner = %+v", owner)
+	}
+	// Second login returns the same user.
+	_, again := login(777001, "Owner")
+	if again.ID != owner.ID {
+		t.Fatalf("telegram login must be idempotent: %s != %s", again.ID, owner.ID)
+	}
+
+	status, body := call(http.MethodPost, "/app/v1/client-keys", ownerToken, `{"name":"phone"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("create key: status %d, body %s", status, body)
+	}
+	var created struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Prefix string `json:"prefix"`
+		Key    string `json:"key"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Key == "" || !strings.HasPrefix(created.Key, "rnd_") || created.Name != "phone" {
+		t.Fatalf("created key = %+v", created)
+	}
+
+	status, body = call(http.MethodGet, "/app/v1/client-keys", ownerToken, "")
+	if status != http.StatusOK {
+		t.Fatalf("list keys: status %d, body %s", status, body)
+	}
+	var list []userapi.ClientKeyView
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].ID.String() != created.ID || list[0].RevokedAt != nil {
+		t.Fatalf("keys = %+v", list)
+	}
+
+	// Another Telegram user cannot see or revoke someone else's key.
+	strangerToken, _ := login(777002, "Stranger")
+	if status, _ := call(http.MethodDelete, "/app/v1/client-keys/"+created.ID, strangerToken, ""); status != http.StatusNotFound {
+		t.Fatalf("foreign revoke: status %d", status)
+	}
+	status, body = call(http.MethodGet, "/app/v1/client-keys", strangerToken, "")
+	if status != http.StatusOK || strings.TrimSpace(string(body)) != "[]" {
+		t.Fatalf("stranger keys: status %d, body %s", status, body)
+	}
+
+	if status, body := call(http.MethodDelete, "/app/v1/client-keys/"+created.ID, ownerToken, ""); status != http.StatusNoContent {
+		t.Fatalf("revoke: status %d, body %s", status, body)
+	}
+	status, body = call(http.MethodGet, "/app/v1/client-keys", ownerToken, "")
+	if status != http.StatusOK {
+		t.Fatalf("list after revoke: status %d", status)
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].RevokedAt == nil {
+		t.Fatalf("revoked key = %+v", list)
 	}
 }

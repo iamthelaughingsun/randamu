@@ -27,6 +27,46 @@
                                                           file_routes, request_log)
 ```
 
+## Домены и миниаппы
+
+Один бинарник обслуживает несколько хостов (маршрутизация по `Host`):
+
+| Хост | Что отдаёт |
+|---|---|
+| `randamu.crssr.ru` | сайт-визитка |
+| `api.randamu.crssr.ru` | стандартное API (прокси Gemini/OpenAI) |
+| `api.admin.randamu.crssr.ru` | админское API (`/admin/v1/*`) |
+| `admin.randamu.crssr.ru` | Telegram-миниапп админки (+ `/admin/v1` same-origin) |
+| `app.randamu.crssr.ru` | Telegram-миниапп пользователя (+ `/app/v1` same-origin) |
+
+Неизвестный `Host` (localhost, тесты) обслуживает всё на одном адресе: сайт на `/`,
+админка на `/admin/`, API на остальных путях.
+
+### Telegram Mini Apps
+
+Оба миниаппа логинятся через Telegram `initData` (подпись проверяется по токену бота,
+см. `internal/tgauth`). Сессии — HMAC-подписанные токены, ключ выводится из
+`RANDAMU_ADMIN_TOKEN` (его ротация разлогинивает все Telegram-сессии).
+
+- **Админка** (`admin.randamu.crssr.ru`): `POST /admin/v1/auth/telegram` принимает
+  `init_data` только от Telegram user id из `RANDAMU_TELEGRAM_ADMINS` и выдаёт сессию
+  с ролью `admin` на 12 часов. Вне Telegram можно войти по `RANDAMU_ADMIN_TOKEN`.
+- **Пользователь** (`app.randamu.crssr.ru`): `POST /app/v1/auth/telegram` принимает
+  `init_data` любого Telegram-пользователя, создаёт/находит `users` по `telegram_id`
+  и выдаёт сессию с ролью `user` на 30 дней. Эндпоинты `/app/v1/me`,
+  `/app/v1/client-keys` (список с расходом, создание, отзыв) — только свои ключи.
+
+Настройка бота:
+
+1. `@BotFather` → `/newbot` → получить токен.
+2. `@BotFather` → `/newapp` (или `/setmenubutton`) → указать URL миниаппа:
+   `https://app.randamu.crssr.ru/` для пользователей и
+   `https://admin.randamu.crssr.ru/` для админки (оба миниаппа могут работать на одном боте).
+3. Задать окружение: `RANDAMU_TELEGRAM_BOT_TOKEN=<токен>`,
+   `RANDAMU_TELEGRAM_ADMINS=<telegram user id через запятую>` (свой id — у `@userinfobot`).
+4. Перезапустить randamu. Без токена эндпоинты `/auth/telegram` отвечают 503, а миниаппы
+   показывают экран «откройте через Telegram».
+
 ## Возможности
 
 - Провайдеры как сущность: каждый ключ пула принадлежит провайдеру (`gemini`, `openai`),
@@ -60,8 +100,9 @@
   `response.usage`).
 - Квоты на клиентский ключ: RPM, запросов в сутки (RPD), токенов в сутки и в месяц (UTC).
   0 = без лимита; RPM = 0 использует общий `RANDAMU_RATE_LIMIT_RPM`. Превышение — 429.
-- Admin REST API + встроенная веб-панель (`/admin/`, React + Skeleton), health/readiness
-  эндпоинты, graceful shutdown, структурные JSON-логи, встроенные миграции с advisory lock.
+- Admin REST API + встроенные фронтенды (React + Skeleton): сайт, миниапп админки и
+  миниапп пользователя, health/readiness эндпоинты, graceful shutdown, структурные
+  JSON-логи, встроенные миграции с advisory lock.
 
 ## Быстрый старт
 
@@ -89,6 +130,8 @@ go run ./cmd/randamu
 | `RANDAMU_ADMIN_TOKEN` | — | Bearer-токен Admin API (обязательно) |
 | `RANDAMU_ENCRYPTION_KEY` | — | 32 байта hex/base64 для AES-256-GCM (обязательно) |
 | `RANDAMU_LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
+| `RANDAMU_TELEGRAM_BOT_TOKEN` | — | Токен бота для входа в миниаппы (без него Telegram-вход выключен) |
+| `RANDAMU_TELEGRAM_ADMINS` | — | Telegram user id админов через запятую |
 | `RANDAMU_MAX_ATTEMPTS` | `3` | Максимум попыток на запрос |
 | `RANDAMU_MAX_BODY_BYTES` | `512MiB` | Лимит тела запроса |
 | `RANDAMU_SPOOL_MEMORY_BYTES` | `8MiB` | Порог спулинга в память |
@@ -241,8 +284,10 @@ make test-integration  # e2e-тесты против реальной БД (TEST
 make vet            # go vet
 ```
 
-Админка — React + TypeScript + Vite + [Skeleton](https://www.skeleton.dev/) в `web/`.
-Для разработки: `cd web && npm run dev` (проксирует `/admin/v1` на `localhost:8080`).
+Фронтенды — React + TypeScript + Vite + [Skeleton](https://www.skeleton.dev/) в `web/`:
+`index.html` (сайт), `admin.html` (админка), `app.html` (миниапп пользователя); сборка
+кладётся в `internal/webui/dist` и встраивается в бинарник. Для разработки:
+`cd web && npm run dev` (проксирует `/admin/v1` и `/app/v1` на `localhost:8080`).
 
 Подборка бесплатных провайдеров инференса с суточными лимитами:
 [docs/free-inference-providers.md](docs/free-inference-providers.md).
@@ -263,6 +308,8 @@ internal/proxy/       реверс-прокси: спулинг тела, retry,
 internal/registry/    маршрутизация пути запроса на провайдера (кэш на несколько секунд)
 internal/store/       слой PostgreSQL
 internal/e2e/         интеграционные тесты (нужна реальная БД)
-internal/admin/ui/    placeholder и собранная админка (dist/ не коммитится)
-web/                  исходники админки: React + Skeleton + Vite
+internal/webui/       встроенные страницы (dist/ собирается Vite и не коммитится)
+internal/userapi/     API миниаппа пользователя (/app/v1)
+internal/tgauth/      проверка Telegram initData и сессионные токены
+web/                  исходники фронтендов: React + Skeleton + Vite
 ```

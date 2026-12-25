@@ -1,5 +1,5 @@
 .git
 bin
 web/node_modules
-internal/admin/ui/dist
+internal/webui/dist
 .env

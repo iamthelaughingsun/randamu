@@ -33,6 +33,10 @@ type Config struct {
 	AuditBuffer      int
 	// ProviderCacheTTL bounds how stale the provider routing table may be.
 	ProviderCacheTTL time.Duration
+	// Telegram Mini App login: the bot token validates initData, the admin IDs
+	// are the only Telegram users allowed into the admin panel.
+	TelegramBotToken string
+	TelegramAdminIDs []int64
 }
 
 // Load reads configuration from the environment. Malformed values are an
@@ -68,6 +72,10 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	cfg.LogLevel = level
+	cfg.TelegramBotToken = strings.TrimSpace(os.Getenv("RANDAMU_TELEGRAM_BOT_TOKEN"))
+	if cfg.TelegramAdminIDs, err = envInt64List("RANDAMU_TELEGRAM_ADMINS"); err != nil {
+		return Config{}, err
+	}
 
 	var errs []error
 	if cfg.MaxAttempts, err = envInt("RANDAMU_MAX_ATTEMPTS", cfg.MaxAttempts); err != nil {
@@ -173,6 +181,28 @@ func envBytes(name string, def int64) (int64, error) {
 		return 0, fmt.Errorf("%s must be positive", name)
 	}
 	return n * mult, nil
+}
+
+// envInt64List parses a comma-separated list of positive integers, e.g.
+// Telegram user IDs.
+func envInt64List(name string) ([]int64, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return nil, nil
+	}
+	var out []int64
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		v, err := strconv.ParseInt(part, 10, 64)
+		if err != nil || v <= 0 {
+			return nil, fmt.Errorf("%s: invalid value %q", name, part)
+		}
+		out = append(out, v)
+	}
+	return out, nil
 }
 
 func envDuration(name string, def time.Duration) (time.Duration, error) {
