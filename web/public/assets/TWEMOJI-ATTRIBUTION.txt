@@ -1,0 +1,4 @@
+mascot.webp is rendered from Twemoji's alien monster emoji (1f47e.svg).
+Copyright 2020 Twitter, Inc. and other contributors.
+Twemoji graphics are licensed under CC BY 4.0; see TWEMOJI-LICENSE.txt.
+Source: https://github.com/twitter/twemoji

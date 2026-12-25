@@ -94,20 +94,17 @@ export default function Agent() {
 
 	return (
 		<div className="space-y-4">
-			<section className="card preset-filled-surface-100-900 flex flex-col gap-3 p-4">
+			<section className="chat-card card preset-filled-surface-100-900 flex flex-col gap-3 p-4">
 				<div className="flex items-center justify-between gap-2">
-					<h2 className="h4">Агент</h2>
+					<div className="chat-heading"><img src="/assets/mascot.webp" alt="" aria-hidden="true" /><div><h2 className="h4">Твой ИИ-агент</h2><p>Поможет с любой задачей</p></div></div>
 					<button type="button" className="btn btn-sm preset-tonal" onClick={() => void reset()}>
 						Очистить чат
 					</button>
 				</div>
 
-				<div className="max-h-[55vh] min-h-40 space-y-3 overflow-y-auto pr-1">
+				<div className="chat-messages max-h-[55vh] min-h-40 space-y-3 overflow-y-auto pr-1" aria-live="polite" aria-label="Сообщения чата">
 					{messages.length === 0 && (
-						<p className="text-sm opacity-60">
-							Напишите задачу: «сделай презентацию про космос в pptx», «собери pdf-отчёт», «напиши
-							программу на Python и пришли zip». Документы и архивы появятся ниже.
-						</p>
+						<div className="chat-welcome"><img src="/assets/mascot.webp" alt="" aria-hidden="true" /><span className="pixel-label">ВАШ ПОМОЩНИК</span><h3>Привет! Что создадим?</h3><p>Попросите меня собрать презентацию, подготовить отчёт или написать программу. Готовые файлы появятся ниже.</p></div>
 					)}
 					{messages.map((m, i) => (
 						<div
@@ -129,11 +126,12 @@ export default function Agent() {
 
 				{error && <p className="text-sm text-error-500">{error}</p>}
 
-				<form className="flex items-end gap-2" onSubmit={send}>
+				<form className="chat-composer flex items-end gap-2" onSubmit={send}>
 					<textarea
 						className="textarea min-h-12 flex-1"
 						rows={2}
-						placeholder="Что сделать?"
+						placeholder="Спросите что угодно..."
+						aria-label="Сообщение агенту"
 						value={input}
 						onChange={(e) => setInput(e.target.value)}
 						onKeyDown={(e) => {
@@ -149,7 +147,7 @@ export default function Agent() {
 				</form>
 			</section>
 
-			<section className="card preset-filled-surface-100-900 space-y-3 p-4">
+			<section className="files-card card preset-filled-surface-100-900 space-y-3 p-4">
 				<div className="flex items-center justify-between gap-2">
 					<h2 className="h4">Файлы</h2>
 					<button type="button" className="btn btn-sm preset-tonal" onClick={() => void loadFiles()}>

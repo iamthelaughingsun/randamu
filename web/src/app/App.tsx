@@ -19,7 +19,7 @@ function fmt(n: number): string {
 }
 
 function Robot({ className = "" }: { className?: string }) {
-	return <svg className={className} viewBox="0 0 64 64" aria-hidden="true"><path fill="#7544c7" d="M12 16h8V8h8v8h8V8h8v8h8v8h8v24h-8v8h-8v-8H20v8h-8v-8H4V24h8z"/><path fill="#fff" d="M16 28h8v8h-8zm24 0h8v8h-8z"/><path fill="#4b248c" d="M24 44h16v4H24z"/></svg>;
+	return <img className={className} src="/assets/mascot.webp" alt="" aria-hidden="true" />;
 }
 
 export default function App() {
@@ -178,11 +178,11 @@ export default function App() {
 	const agentAllowed = unlimited || (entitlement?.contributed_keys ?? 0) > 0;
 
 	return (
-		<div className="user-app min-h-screen pb-8">
+		<div className="user-app min-h-screen">
 			<header className="user-app-header">
 				<div className="user-app-toolbar">
 					<div>
-						<span className="brand-name text-xl font-bold"><Robot className="brand-robot" /> randamu</span>
+						<span className="brand-name text-xl font-bold"><Robot className="brand-robot" /> randamu<span className="brand-star" aria-hidden="true">✦</span></span>
 					</div>
 					<div>
 						<span className="text-sm opacity-60">{user ? user.name || "аккаунт" : ""}</span>
@@ -250,10 +250,10 @@ export default function App() {
 						)}
 
 						<Tabs.Root value={tab} onValueChange={(value) => setTab(value as Tab)}>
-							<Tabs.List aria-label="Разделы приложения">
-								<Tabs.Tab value="agent">Агент</Tabs.Tab>
-								<Tabs.Tab value="contribute">Сдать ключ</Tabs.Tab>
-								<Tabs.Tab value="api">Мой API</Tabs.Tab>
+							<Tabs.List aria-label="Разделы приложения" className="bottom-nav">
+								<Tabs.Tab value="agent"><span aria-hidden="true">✦</span>Агент</Tabs.Tab>
+								<Tabs.Tab value="contribute"><span aria-hidden="true">◇</span>Сдать ключ</Tabs.Tab>
+								<Tabs.Tab value="api"><span aria-hidden="true">⌘</span>Мой API</Tabs.Tab>
 							</Tabs.List>
 
 							<Tabs.Panel value="agent" className="pt-4">
