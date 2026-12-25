@@ -110,14 +110,14 @@ func scanUpstreamKey(row interface{ Scan(...any) error }) (domain.UpstreamKey, e
 // CreateUpstreamKey stores an encrypted upstream key. The caller is responsible
 // for encrypting it; only the fingerprint is searchable.
 func (s *Store) CreateUpstreamKey(ctx context.Context, providerID uuid.UUID, owner *uuid.UUID,
-	label string, ciphertext []byte, fingerprint string, dailyTokens int64) (domain.UpstreamKey, error) {
+	label string, ciphertext []byte, fingerprint string, dailyTokens int64, email string) (domain.UpstreamKey, error) {
 
 	k := domain.UpstreamKey{ID: uuid.New(), ProviderID: providerID, OwnerUserID: owner,
 		Label: label, Fingerprint: fingerprint, DailyTokens: dailyTokens}
 	err := s.pool.QueryRow(ctx,
-		`INSERT INTO upstream_keys (id, provider_id, owner_user_id, label, key_ciphertext, key_fingerprint, daily_tokens)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING `+upstreamKeyColumns,
-		k.ID, k.ProviderID, k.OwnerUserID, k.Label, ciphertext, k.Fingerprint, k.DailyTokens,
+		`INSERT INTO upstream_keys (id, provider_id, owner_user_id, label, key_ciphertext, key_fingerprint, daily_tokens, contributor_email)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, '')) RETURNING `+upstreamKeyColumns,
+		k.ID, k.ProviderID, k.OwnerUserID, k.Label, ciphertext, k.Fingerprint, k.DailyTokens, email,
 	).Scan(&k.ID, &k.ProviderID, &k.OwnerUserID, &k.Label, &k.Fingerprint, &k.Status,
 		&k.CooldownUntil, &k.LastUsedAt, &k.LastError, &k.ConsecutiveFailures,
 		&k.TotalRequests, &k.DailyTokens, &k.CreatedAt)

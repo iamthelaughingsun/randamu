@@ -986,13 +986,13 @@ func testContributions(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 
 	// A key that the upstream rejects must not enter the pool.
 	status, body = userCall(http.MethodPost, "/app/v1/upstream-keys", userToken,
-		fmt.Sprintf(`{"provider_id":%q,"api_key":"bad-key","label":"bad"}`, provider.ID))
+		fmt.Sprintf(`{"provider_id":%q,"api_key":"bad-key","label":"bad","email":"user@example.com"}`, provider.ID))
 	if status != http.StatusBadRequest || !strings.Contains(string(body), "key check failed") {
 		t.Fatalf("bad key: status %d, body %s", status, body)
 	}
 
 	status, body = userCall(http.MethodPost, "/app/v1/upstream-keys", userToken,
-		fmt.Sprintf(`{"provider_id":%q,"api_key":"good-key","label":"my groq"}`, provider.ID))
+		fmt.Sprintf(`{"provider_id":%q,"api_key":"good-key","label":"my groq","email":" user@example.com "}`, provider.ID))
 	if status != http.StatusCreated {
 		t.Fatalf("contribute: status %d, body %s", status, body)
 	}
@@ -1004,8 +1004,15 @@ func testContributions(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 		contributed.CapacityToday != 1000 || contributed.ProviderName != "groq" {
 		t.Fatalf("contributed = %+v", contributed)
 	}
+	var contributorEmail string
+	if err := dbPool.QueryRow(context.Background(), `SELECT contributor_email FROM upstream_keys WHERE id = $1`, contributed.ID).Scan(&contributorEmail); err != nil || contributorEmail != "user@example.com" {
+		t.Fatalf("contributor email = %q, err = %v", contributorEmail, err)
+	}
+	if strings.Contains(string(body), "user@example.com") || strings.Contains(string(body), "good-key") {
+		t.Fatal("contribution response exposed email or key")
+	}
 	if status, _ := userCall(http.MethodPost, "/app/v1/upstream-keys", userToken,
-		fmt.Sprintf(`{"provider_id":%q,"api_key":"good-key","label":"dup"}`, provider.ID)); status != http.StatusConflict {
+		fmt.Sprintf(`{"provider_id":%q,"api_key":"good-key","label":"dup","email":"user@example.com"}`, provider.ID)); status != http.StatusConflict {
 		t.Fatalf("duplicate key: status %d", status)
 	}
 

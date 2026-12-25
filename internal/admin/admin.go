@@ -47,7 +47,7 @@ type Store interface {
 	RevokeClientKey(ctx context.Context, id uuid.UUID) error
 
 	CreateUpstreamKey(ctx context.Context, providerID uuid.UUID, owner *uuid.UUID,
-		label string, ciphertext []byte, fingerprint string, dailyTokens int64) (domain.UpstreamKey, error)
+		label string, ciphertext []byte, fingerprint string, dailyTokens int64, email string) (domain.UpstreamKey, error)
 	ListUpstreamKeys(ctx context.Context, providerID *uuid.UUID) ([]domain.UpstreamKey, error)
 	SetUpstreamKeyStatus(ctx context.Context, id uuid.UUID, status domain.UpstreamKeyStatus) error
 	DeleteUpstreamKey(ctx context.Context, id uuid.UUID) error
@@ -554,7 +554,7 @@ func (h *Handler) createUpstreamKey(w http.ResponseWriter, r *http.Request) {
 	fingerprint := hex.EncodeToString(authkey.Hash(apiKey))
 
 	key, err := h.store.CreateUpstreamKey(r.Context(), providerID, owner,
-		strings.TrimSpace(body.Label), ciphertext, fingerprint, body.DailyTokens)
+		strings.TrimSpace(body.Label), ciphertext, fingerprint, body.DailyTokens, "")
 	switch {
 	case errors.Is(err, store.ErrConflict):
 		httpapi.WriteError(w, http.StatusConflict, "this key is already configured for the provider")

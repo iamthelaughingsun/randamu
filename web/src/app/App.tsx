@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { AppBar, Tabs } from "@skeletonlabs/skeleton-react";
+import { Tabs } from "@base-ui/react/tabs";
 import { ApiError, api, clearToken, getToken, saveToken } from "./api";
 import { getTelegramWebApp } from "./telegram";
 import Agent from "./Agent";
@@ -18,6 +18,10 @@ function fmt(n: number): string {
 	return n.toLocaleString("ru-RU");
 }
 
+function Robot({ className = "" }: { className?: string }) {
+	return <svg className={className} viewBox="0 0 64 64" aria-hidden="true"><path fill="#7544c7" d="M12 16h8V8h8v8h8V8h8v8h8v8h8v24h-8v8h-8v-8H20v8h-8v-8H4V24h8z"/><path fill="#fff" d="M16 28h8v8h-8zm24 0h8v8h-8z"/><path fill="#4b248c" d="M24 44h16v4H24z"/></svg>;
+}
+
 export default function App() {
 	const [phase, setPhase] = useState<Phase>("booting");
 	const [tab, setTab] = useState<Tab>("agent");
@@ -30,7 +34,8 @@ export default function App() {
 	const [name, setName] = useState("");
 	const [createdKey, setCreatedKey] = useState("");
 	const [busy, setBusy] = useState(false);
-	const [upForm, setUpForm] = useState({ provider_id: "", api_key: "", label: "" });
+	const [upForm, setUpForm] = useState({ provider_id: "", api_key: "", email: "", label: "" });
+	const [step, setStep] = useState<1 | 2 | 3>(1);
 	const [upBusy, setUpBusy] = useState(false);
 	const [upError, setUpError] = useState("");
 
@@ -47,7 +52,6 @@ export default function App() {
 		setEntitlement(ent);
 		setProviders(provs);
 		setUpstreamKeys(ups);
-		setUpForm((f) => (f.provider_id ? f : { ...f, provider_id: provs[0]?.id ?? "" }));
 		setPhase("ready");
 	}, []);
 
@@ -135,8 +139,13 @@ export default function App() {
 				method: "POST",
 				body: JSON.stringify(upForm),
 			});
-			setUpForm({ ...upForm, api_key: "", label: "" });
-			await loadData();
+			setUpForm({ provider_id: "", api_key: "", email: "", label: "" });
+			setStep(3);
+			try {
+				await loadData();
+			} catch {
+				setUpError("Ключ отправлен, но обновить данные не удалось. Обновите приложение.");
+			}
 		} catch (err) {
 			setUpError(err instanceof Error ? err.message : String(err));
 		} finally {
@@ -169,16 +178,16 @@ export default function App() {
 	const agentAllowed = unlimited || (entitlement?.contributed_keys ?? 0) > 0;
 
 	return (
-		<div className="min-h-screen pb-8">
-			<AppBar>
-				<AppBar.Toolbar className="grid-cols-[auto_1fr_auto]">
-					<AppBar.Lead>
-						<span className="text-xl font-bold">randamu</span>
-					</AppBar.Lead>
-					<AppBar.Headline>
+		<div className="user-app min-h-screen pb-8">
+			<header className="user-app-header">
+				<div className="user-app-toolbar">
+					<div>
+						<span className="brand-name text-xl font-bold"><Robot className="brand-robot" /> randamu</span>
+					</div>
+					<div>
 						<span className="text-sm opacity-60">{user ? user.name || "аккаунт" : ""}</span>
-					</AppBar.Headline>
-					<AppBar.Trail>
+					</div>
+					<div>
 						{phase === "ready" && (
 							<button
 								type="button"
@@ -193,9 +202,9 @@ export default function App() {
 								Обновить вход
 							</button>
 						)}
-					</AppBar.Trail>
-				</AppBar.Toolbar>
-			</AppBar>
+					</div>
+				</div>
+			</header>
 
 			<main className="mx-auto w-full max-w-2xl space-y-4 p-4">
 				{phase === "booting" && (
@@ -240,15 +249,14 @@ export default function App() {
 							</div>
 						)}
 
-						<Tabs value={tab} onValueChange={(details) => setTab(details.value as Tab)}>
-							<Tabs.List>
-								<Tabs.Trigger value="agent">Агент</Tabs.Trigger>
-								<Tabs.Trigger value="contribute">Сдать ключ</Tabs.Trigger>
-								<Tabs.Trigger value="api">Мой API</Tabs.Trigger>
-								<Tabs.Indicator />
+						<Tabs.Root value={tab} onValueChange={(value) => setTab(value as Tab)}>
+							<Tabs.List aria-label="Разделы приложения">
+								<Tabs.Tab value="agent">Агент</Tabs.Tab>
+								<Tabs.Tab value="contribute">Сдать ключ</Tabs.Tab>
+								<Tabs.Tab value="api">Мой API</Tabs.Tab>
 							</Tabs.List>
 
-							<Tabs.Content value="agent" className="pt-4">
+							<Tabs.Panel value="agent" className="pt-4">
 								{agentAllowed ? (
 									<Agent />
 								) : (
@@ -263,10 +271,11 @@ export default function App() {
 										</button>
 									</div>
 								)}
-							</Tabs.Content>
+							</Tabs.Panel>
 
-							<Tabs.Content value="contribute" className="space-y-4 pt-4">
+							<Tabs.Panel value="contribute" className="space-y-4 pt-4">
 								<section className="card preset-filled-surface-100-900 space-y-3 p-4">
+									{step !== 3 && <>
 									<div className="flex flex-wrap items-center justify-between gap-2">
 										<h2 className="h4">Мой вклад</h2>
 										{entitlement && (
@@ -324,60 +333,41 @@ export default function App() {
 										</div>
 									)}
 
-									<form className="space-y-3" onSubmit={contributeKey}>
-										<div className="grid gap-3 sm:grid-cols-2">
-											<label className="label">
-												<span className="label-text">Провайдер</span>
-												<select
-													className="select"
-													required
-													value={upForm.provider_id}
-													onChange={(e) => setUpForm({ ...upForm, provider_id: e.target.value })}
-												>
-													<option value="" disabled>
-														Выберите провайдера
-													</option>
-													{providers.map((p) => (
-														<option key={p.id} value={p.id}>
-															{p.name} ({p.kind})
-														</option>
-													))}
-												</select>
-											</label>
-											<label className="label">
-												<span className="label-text">Название</span>
-												<input
-													className="input"
-													placeholder="мой ключ"
-													maxLength={100}
-													value={upForm.label}
-													onChange={(e) => setUpForm({ ...upForm, label: e.target.value })}
-												/>
-											</label>
-										</div>
-										<label className="label">
-											<span className="label-text">API-ключ провайдера</span>
-											<input
-												className="input"
-												type="password"
-												required
-												autoComplete="off"
-												placeholder="AIza… / gsk_…"
-												value={upForm.api_key}
-												onChange={(e) => setUpForm({ ...upForm, api_key: e.target.value })}
-											/>
-										</label>
-										<p className="text-xs opacity-60">
-											Ключ проверяется запросом к провайдеру, шифруется и попадает в общий пул. Забрать
-											его обратно из приложения нельзя — только убрать из пула.
-										</p>
-										{upError && <p className="text-sm text-error-500">{upError}</p>}
-										<button type="submit" className="btn preset-filled" disabled={upBusy || !upForm.provider_id}>
-											{upBusy ? "Проверка ключа…" : "Сдать ключ в пул"}
-										</button>
-									</form>
+									</>}
+									<div className="contribution-flow" aria-live="polite">
+										<div className="flow-progress">Шаг {step} из 3</div>
+										{step === 1 && <div className="flow-panel">
+											<Robot className="flow-robot" />
+											<h3>Привет! Давайте добавим ключ</h3>
+											<p>Выберите провайдера, чтобы поделиться доступом с сообществом.</p>
+											<div className="provider-list" role="group" aria-label="Провайдер">
+												{["Groq", "Gemini"].map((name) => {
+													const provider = providers.find((p) => p.name.toLowerCase().includes(name.toLowerCase()) || (name === "Gemini" && p.kind === "gemini"));
+													return <button key={name} type="button" className="provider-option" disabled={!provider} onClick={() => { if (provider) { setUpForm({ ...upForm, provider_id: provider.id }); setUpError(""); setStep(2); } }}><strong>{name}</strong><span>{provider ? "Выбрать →" : "Недоступен"}</span></button>;
+												})}
+											</div>
+										</div>}
+										{step === 2 && <form className="flow-panel" onSubmit={contributeKey}>
+											<button type="button" className="flow-back" onClick={() => { setUpError(""); setStep(1); }}>← Назад к провайдерам</button>
+											<h3>Добавьте ключ {providers.find((p) => p.id === upForm.provider_id)?.name}</h3>
+											<p>Укажите API-ключ и email, связанный с аккаунтом провайдера.</p>
+											<label className="label"><span className="label-text">API-ключ</span><input className="input" type="password" required autoComplete="off" placeholder="Ваш API-ключ" value={upForm.api_key} onChange={(e) => setUpForm({ ...upForm, api_key: e.target.value })} /></label>
+											<label className="label"><span className="label-text">Email</span><input className="input" type="email" required autoComplete="email" placeholder="you@example.com" value={upForm.email} onChange={(e) => setUpForm({ ...upForm, email: e.target.value })} /></label>
+											<label className="label"><span className="label-text">Название (необязательно)</span><input className="input" maxLength={100} value={upForm.label} onChange={(e) => setUpForm({ ...upForm, label: e.target.value })} /></label>
+											<p className="flow-note">Ключ проверяется, шифруется и попадает в общий пул. Его можно убрать из пула, но нельзя посмотреть снова.</p>
+											{upError && <p className="flow-error" role="alert">{upError}</p>}
+											<button type="submit" className="flow-primary" disabled={upBusy || !upForm.api_key.trim() || !upForm.email.trim()}>{upBusy ? "Проверяем ключ…" : "Сдать ключ"}</button>
+										</form>}
+										{step === 3 && <div className="flow-panel flow-success" role="status">
+											<Robot className="flow-robot flow-celebrate" />
+											<h3>Спасибо за ваш вклад!</h3>
+											<p>Ваш ключ добавлен в общий пул. Вместе мы делаем ИИ доступнее.</p>
+											{upError && <p className="flow-error">{upError}</p>}
+											<button type="button" className="flow-primary" onClick={() => { setUpError(""); setStep(1); }}>Добавить ещё ключ</button>
+										</div>}
+									</div>
 
-									{upstreamKeys.length > 0 && (
+									{step !== 3 && upstreamKeys.length > 0 && (
 										<ul className="space-y-2">
 											{upstreamKeys.map((k) => (
 												<li key={k.id} className="rounded-container space-y-2 preset-tonal p-3">
@@ -418,9 +408,9 @@ export default function App() {
 										</ul>
 									)}
 								</section>
-							</Tabs.Content>
+							</Tabs.Panel>
 
-							<Tabs.Content value="api" className="space-y-4 pt-4">
+							<Tabs.Panel value="api" className="space-y-4 pt-4">
 								<section className="card preset-filled-surface-100-900 space-y-3 p-4">
 									<div className="flex items-center justify-between gap-2">
 										<h2 className="h4">Подключение</h2>
@@ -435,7 +425,7 @@ export default function App() {
 										Gemini-совместимые запросы — на корень базового URL с заголовком{" "}
 										<code className="code">x-goog-api-key: rnd_…</code>. OpenAI-совместимые —
 										<code className="code">/openai/&lt;provider&gt;/v1/…</code> с{" "}
-										<code className="code">Authorization: Bearer rnd_…</code>.
+										<code className="code">Authorization: Bearer ***</code>
 									</p>
 									<pre className="code block overflow-x-auto p-3 text-xs select-all">{EXAMPLE_CURL}</pre>
 								</section>
@@ -506,8 +496,8 @@ export default function App() {
 										))}
 									</ul>
 								</section>
-							</Tabs.Content>
-						</Tabs>
+							</Tabs.Panel>
+						</Tabs.Root>
 
 						{error && <p className="text-sm text-error-500">{error}</p>}
 					</>

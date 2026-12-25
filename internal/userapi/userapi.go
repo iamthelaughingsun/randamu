@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"strings"
 	"time"
@@ -44,7 +45,7 @@ type Store interface {
 	ListProviders(ctx context.Context) ([]domain.Provider, error)
 	GetProvider(ctx context.Context, id uuid.UUID) (domain.Provider, error)
 	CreateUpstreamKey(ctx context.Context, providerID uuid.UUID, owner *uuid.UUID,
-		label string, ciphertext []byte, fingerprint string, dailyTokens int64) (domain.UpstreamKey, error)
+		label string, ciphertext []byte, fingerprint string, dailyTokens int64, email string) (domain.UpstreamKey, error)
 	ListUserUpstreamKeys(ctx context.Context, userID uuid.UUID) ([]domain.UpstreamKey, error)
 	GetUserUpstreamKey(ctx context.Context, userID, id uuid.UUID) (domain.UpstreamKey, error)
 	DeleteUserUpstreamKey(ctx context.Context, userID, id uuid.UUID) error
@@ -365,6 +366,7 @@ func (h *Handler) createUpstreamKey(w http.ResponseWriter, r *http.Request) {
 		ProviderID string `json:"provider_id"`
 		APIKey     string `json:"api_key"`
 		Label      string `json:"label"`
+		Email      string `json:"email"`
 	}
 	if err := httpapi.ReadJSON(w, r, &body); err != nil {
 		httpapi.WriteError(w, http.StatusBadRequest, err.Error())
@@ -378,6 +380,12 @@ func (h *Handler) createUpstreamKey(w http.ResponseWriter, r *http.Request) {
 	apiKey := strings.TrimSpace(body.APIKey)
 	if apiKey == "" {
 		httpapi.WriteError(w, http.StatusBadRequest, "api_key is required")
+		return
+	}
+	email := strings.TrimSpace(body.Email)
+	address, err := mail.ParseAddress(email)
+	if err != nil || address.Address != email || len(email) > 254 {
+		httpapi.WriteError(w, http.StatusBadRequest, "valid email is required")
 		return
 	}
 	label := strings.TrimSpace(body.Label)
@@ -411,7 +419,7 @@ func (h *Handler) createUpstreamKey(w http.ResponseWriter, r *http.Request) {
 	}
 	fingerprint := hex.EncodeToString(authkey.Hash(apiKey))
 	owner := userFrom(r).ID
-	key, err := h.store.CreateUpstreamKey(r.Context(), providerID, &owner, label, ciphertext, fingerprint, 0)
+	key, err := h.store.CreateUpstreamKey(r.Context(), providerID, &owner, label, ciphertext, fingerprint, 0, email)
 	switch {
 	case errors.Is(err, store.ErrConflict):
 		httpapi.WriteError(w, http.StatusConflict, "this key is already in the pool")
