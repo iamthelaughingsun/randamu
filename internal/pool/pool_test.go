@@ -31,7 +31,7 @@ type fakeStore struct {
 	failures     []failureRecord
 	invalids     []uuid.UUID
 	providers    map[uuid.UUID]domain.Provider
-	routes       map[string]domain.FileRoute
+	routes       map[string]domain.ResourceRoute
 	remembered   map[string]uuid.UUID
 	forgotten    []string
 }
@@ -68,14 +68,14 @@ func (f *fakeStore) GetProvider(_ context.Context, id uuid.UUID) (domain.Provide
 	return domain.Provider{}, store.ErrNotFound
 }
 
-func (f *fakeStore) FileRoute(_ context.Context, name string) (domain.FileRoute, error) {
+func (f *fakeStore) ResourceRoute(_ context.Context, name string) (domain.ResourceRoute, error) {
 	if route, ok := f.routes[name]; ok {
 		return route, nil
 	}
-	return domain.FileRoute{}, store.ErrNotFound
+	return domain.ResourceRoute{}, store.ErrNotFound
 }
 
-func (f *fakeStore) RememberFile(_ context.Context, name string, keyID uuid.UUID) error {
+func (f *fakeStore) RememberResource(_ context.Context, name string, keyID uuid.UUID) error {
 	if f.remembered == nil {
 		f.remembered = map[string]uuid.UUID{}
 	}
@@ -83,7 +83,7 @@ func (f *fakeStore) RememberFile(_ context.Context, name string, keyID uuid.UUID
 	return nil
 }
 
-func (f *fakeStore) ForgetFile(_ context.Context, name string) error {
+func (f *fakeStore) ForgetResource(_ context.Context, name string) error {
 	f.forgotten = append(f.forgotten, name)
 	return nil
 }
@@ -245,7 +245,7 @@ func TestStickyKey(t *testing.T) {
 	box := testBox(t)
 	id, providerID := uuid.New(), uuid.New()
 	fs := &fakeStore{
-		routes:    map[string]domain.FileRoute{"files/abc": {FileName: "files/abc", UpstreamKeyID: id}},
+		routes:    map[string]domain.ResourceRoute{"files/abc": {ResourceName: "files/abc", UpstreamKeyID: id}},
 		byID:      domain.ClaimedKey{ID: id, ProviderID: providerID, Ciphertext: encrypted(t, box, "sticky-key")},
 		providers: map[uuid.UUID]domain.Provider{providerID: {ID: providerID, Name: "gemini", Kind: domain.ProviderGemini}},
 	}
@@ -264,7 +264,7 @@ func TestStickyKey(t *testing.T) {
 func TestStickyKeyFallsBackWhenUnhealthy(t *testing.T) {
 	box := testBox(t)
 	fs := &fakeStore{
-		routes:  map[string]domain.FileRoute{"files/abc": {FileName: "files/abc", UpstreamKeyID: uuid.New()}},
+		routes:  map[string]domain.ResourceRoute{"files/abc": {ResourceName: "files/abc", UpstreamKeyID: uuid.New()}},
 		byIDErr: store.ErrNotFound,
 	}
 	p := New(fs, box, nil, 0, 0)
@@ -273,16 +273,16 @@ func TestStickyKeyFallsBackWhenUnhealthy(t *testing.T) {
 	}
 }
 
-func TestFileRouteBookkeeping(t *testing.T) {
+func TestResourceRouteBookkeeping(t *testing.T) {
 	box := testBox(t)
 	fs := &fakeStore{}
 	p := New(fs, box, nil, 0, 0)
 	id := uuid.New()
-	p.RememberFile(context.Background(), "files/x", id)
+	p.RememberResource(context.Background(), "files/x", id)
 	if fs.remembered["files/x"] != id {
 		t.Fatalf("remembered = %v", fs.remembered)
 	}
-	p.ForgetFile(context.Background(), "files/x")
+	p.ForgetResource(context.Background(), "files/x")
 	if len(fs.forgotten) != 1 || fs.forgotten[0] != "files/x" {
 		t.Fatalf("forgotten = %v", fs.forgotten)
 	}

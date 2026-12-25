@@ -26,6 +26,7 @@ import (
 	"randamu/internal/audit"
 	"randamu/internal/db"
 	"randamu/internal/domain"
+	"randamu/internal/httpapi"
 	"randamu/internal/pool"
 	"randamu/internal/proxy"
 	"randamu/internal/registry"
@@ -66,6 +67,15 @@ func TestE2E(t *testing.T) {
 	t.Run("providers are isolated and OpenAI keys use bearer auth", func(t *testing.T) {
 		testProviderIsolation(t, dbPool, box)
 	})
+	t.Run("client key quotas are enforced", func(t *testing.T) {
+		testClientQuotas(t, dbPool, box)
+	})
+	t.Run("cachedContents stay on the creating key", func(t *testing.T) {
+		testCachedContentStickiness(t, dbPool, box)
+	})
+	t.Run("SSE stream usage is audited", func(t *testing.T) {
+		testSSEUsageAudit(t, dbPool, box)
+	})
 }
 
 func testLogger() *slog.Logger {
@@ -75,7 +85,7 @@ func testLogger() *slog.Logger {
 func truncate(t *testing.T, dbPool *pgxpool.Pool) {
 	t.Helper()
 	_, err := dbPool.Exec(context.Background(),
-		`TRUNCATE request_log, file_routes, upstream_keys, client_keys, users RESTART IDENTITY CASCADE
+		`TRUNCATE request_log, resource_routes, upstream_keys, client_keys, users RESTART IDENTITY CASCADE
 		 `)
 	if err != nil {
 		t.Fatal(err)
@@ -187,6 +197,8 @@ func newProxyServer(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) (strin
 		Router:           registry.New(st, time.Second),
 		Audit:            auditWriter,
 		Log:              testLogger(),
+		Limiter:          httpapi.NewLimiter(0),
+		Quotas:           st,
 		MaxAttempts:      3,
 		MaxBodyBytes:     1 << 20,
 		SpoolMemoryBytes: 1 << 10,
@@ -425,7 +437,7 @@ func testFilesStickiness(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 	}
 	waitFor(t, "file route", func() bool {
 		var n int
-		err := dbPool.QueryRow(context.Background(), `SELECT count(*) FROM file_routes WHERE file_name = 'files/e2e'`).Scan(&n)
+		err := dbPool.QueryRow(context.Background(), `SELECT count(*) FROM resource_routes WHERE resource_name = 'files/e2e'`).Scan(&n)
 		return err == nil && n == 1
 	})
 	if status, body := proxyCall(t, proxyURL, http.MethodGet, "/v1beta/files/e2e", clientKey, ""); status != http.StatusOK || body != "file-content" {
@@ -436,7 +448,7 @@ func testFilesStickiness(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 	}
 	waitFor(t, "file route removal", func() bool {
 		var n int
-		err := dbPool.QueryRow(context.Background(), `SELECT count(*) FROM file_routes`).Scan(&n)
+		err := dbPool.QueryRow(context.Background(), `SELECT count(*) FROM resource_routes`).Scan(&n)
 		return err == nil && n == 0
 	})
 	shutdown()
@@ -549,4 +561,181 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", what)
+}
+
+func testClientQuotas(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
+	truncate(t, dbPool)
+	adminSrv := newAdminServer(t, dbPool, box)
+	providerID := geminiProviderID(t, adminSrv)
+
+	var user domain.User
+	adminJSON(t, adminSrv, http.MethodPost, "/admin/v1/users",
+		`{"email":"quota@example.com","name":"Quota"}`, &user)
+	var created struct {
+		domain.ClientKey
+		Key string `json:"key"`
+	}
+	adminJSON(t, adminSrv, http.MethodPost, "/admin/v1/users/"+user.ID.String()+"/client-keys",
+		`{"name":"limited","rpd":1}`, &created)
+	if created.RPD != 1 || created.Key == "" {
+		t.Fatalf("created client key = %+v", created)
+	}
+	var stored domain.UpstreamKey
+	adminJSON(t, adminSrv, http.MethodPost, "/admin/v1/upstream-keys",
+		fmt.Sprintf(`{"provider_id":%q,"api_key":"gemini-key-A","label":"test"}`, providerID), &stored)
+
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"ok":true}`)
+	}))
+	defer upstreamSrv.Close()
+	adminJSON(t, adminSrv, http.MethodPatch, "/admin/v1/providers/"+providerID.String(),
+		fmt.Sprintf(`{"base_url":%q}`, upstreamSrv.URL), nil)
+	t.Cleanup(func() {
+		_, _ = dbPool.Exec(context.Background(),
+			`UPDATE providers SET base_url = 'https://generativelanguage.googleapis.com' WHERE name = 'gemini'`)
+	})
+
+	proxyURL, shutdown := newProxyServer(t, dbPool, box)
+	defer shutdown()
+
+	status, body := proxyCall(t, proxyURL, http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", created.Key, `{}`)
+	if status != http.StatusOK {
+		t.Fatalf("first request: status %d, body %s", status, body)
+	}
+	waitFor(t, "audit flush", func() bool {
+		var n int
+		err := dbPool.QueryRow(context.Background(), `SELECT count(*) FROM request_log`).Scan(&n)
+		return err == nil && n >= 1
+	})
+
+	status, body = proxyCall(t, proxyURL, http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", created.Key, `{}`)
+	if status != http.StatusTooManyRequests || !strings.Contains(body, "daily request limit exceeded") {
+		t.Fatalf("second request: status %d, body %s", status, body)
+	}
+
+	var usage domain.ClientKeyUsage
+	adminJSON(t, adminSrv, http.MethodGet, "/admin/v1/client-keys/"+created.ID.String()+"/usage", "", &usage)
+	if usage.RPD != 1 || usage.RequestsToday != 1 {
+		t.Fatalf("usage = %+v", usage)
+	}
+
+	// Raising the limit lets the key through again.
+	adminJSON(t, adminSrv, http.MethodPatch, "/admin/v1/client-keys/"+created.ID.String(),
+		`{"rpd":5}`, nil)
+	if status, body := proxyCall(t, proxyURL, http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", created.Key, `{}`); status != http.StatusOK {
+		t.Fatalf("after raising the limit: status %d, body %s", status, body)
+	}
+}
+
+func testCachedContentStickiness(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
+	truncate(t, dbPool)
+	adminSrv := newAdminServer(t, dbPool, box)
+	_, clientKey := createFixture(t, adminSrv, "gemini-key-A", "gemini-key-B")
+
+	var mu sync.Mutex
+	var seen []string
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Method+" "+r.URL.Path+" "+r.Header.Get("x-goog-api-key"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1beta/cachedContents":
+			io.WriteString(w, `{"name":"cachedContents/e2e"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1beta/cachedContents/e2e":
+			io.WriteString(w, `{"name":"cachedContents/e2e","model":"models/gemini-2.5-flash"}`)
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1beta/cachedContents/e2e":
+			io.WriteString(w, `{}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstreamSrv.Close()
+	adminJSON(t, adminSrv, http.MethodPatch, "/admin/v1/providers/"+geminiProviderID(t, adminSrv).String(),
+		fmt.Sprintf(`{"base_url":%q}`, upstreamSrv.URL), nil)
+	t.Cleanup(func() {
+		_, _ = dbPool.Exec(context.Background(),
+			`UPDATE providers SET base_url = 'https://generativelanguage.googleapis.com' WHERE name = 'gemini'`)
+	})
+
+	proxyURL, shutdown := newProxyServer(t, dbPool, box)
+
+	if status, body := proxyCall(t, proxyURL, http.MethodPost, "/v1beta/cachedContents", clientKey, `{"model":"models/gemini-2.5-flash"}`); status != http.StatusOK {
+		t.Fatalf("create: status %d, body %s", status, body)
+	}
+	waitFor(t, "resource route", func() bool {
+		var n int
+		err := dbPool.QueryRow(context.Background(),
+			`SELECT count(*) FROM resource_routes WHERE resource_name = 'cachedContents/e2e'`).Scan(&n)
+		return err == nil && n == 1
+	})
+	if status, _ := proxyCall(t, proxyURL, http.MethodGet, "/v1beta/cachedContents/e2e", clientKey, ""); status != http.StatusOK {
+		t.Fatalf("get: status %d", status)
+	}
+	if status, _ := proxyCall(t, proxyURL, http.MethodDelete, "/v1beta/cachedContents/e2e", clientKey, ""); status != http.StatusOK {
+		t.Fatalf("delete: status %d", status)
+	}
+	waitFor(t, "resource route removal", func() bool {
+		var n int
+		err := dbPool.QueryRow(context.Background(), `SELECT count(*) FROM resource_routes`).Scan(&n)
+		return err == nil && n == 0
+	})
+	shutdown()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 3 {
+		t.Fatalf("upstream saw %d requests: %v", len(seen), seen)
+	}
+	key := strings.Fields(seen[0])[2]
+	for _, entry := range seen {
+		if !strings.HasSuffix(entry, " "+key) {
+			t.Fatalf("cachedContents request switched keys: %v (first key %s)", seen, key)
+		}
+	}
+}
+
+func testSSEUsageAudit(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
+	truncate(t, dbPool)
+	adminSrv := newAdminServer(t, dbPool, box)
+	_, clientKey := createFixture(t, adminSrv, "gemini-key-A")
+
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		io.WriteString(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		io.WriteString(w, "data: {\"usageMetadata\":{\"promptTokenCount\":21,\"totalTokenCount\":42}}\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer upstreamSrv.Close()
+	adminJSON(t, adminSrv, http.MethodPatch, "/admin/v1/providers/"+geminiProviderID(t, adminSrv).String(),
+		fmt.Sprintf(`{"base_url":%q}`, upstreamSrv.URL), nil)
+	t.Cleanup(func() {
+		_, _ = dbPool.Exec(context.Background(),
+			`UPDATE providers SET base_url = 'https://generativelanguage.googleapis.com' WHERE name = 'gemini'`)
+	})
+
+	proxyURL, shutdown := newProxyServer(t, dbPool, box)
+	status, body := proxyCall(t, proxyURL, http.MethodPost,
+		"/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", clientKey, `{"contents":[]}`)
+	if status != http.StatusOK || !strings.Contains(body, "usageMetadata") {
+		t.Fatalf("stream: status %d, body %s", status, body)
+	}
+	shutdown()
+
+	var prompt, total *int64
+	if err := dbPool.QueryRow(context.Background(),
+		`SELECT prompt_tokens, total_tokens FROM request_log ORDER BY id DESC LIMIT 1`).Scan(&prompt, &total); err != nil {
+		t.Fatal(err)
+	}
+	if prompt == nil || *prompt != 21 || total == nil || *total != 42 {
+		t.Fatalf("audited stream tokens = %v/%v, want 21/42", prompt, total)
+	}
 }

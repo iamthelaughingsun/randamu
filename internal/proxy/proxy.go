@@ -40,9 +40,16 @@ type KeyManager interface {
 	Acquire(ctx context.Context, provider domain.Provider, exclude []uuid.UUID) (domain.Route, error)
 	ReportSuccess(ctx context.Context, id uuid.UUID)
 	ReportFailure(ctx context.Context, id uuid.UUID, status int, retryAfter time.Duration, message string)
-	StickyKey(ctx context.Context, fileName string) (domain.Route, bool)
-	RememberFile(ctx context.Context, fileName string, keyID uuid.UUID)
-	ForgetFile(ctx context.Context, fileName string)
+	StickyKey(ctx context.Context, resourceName string) (domain.Route, bool)
+	RememberResource(ctx context.Context, resourceName string, keyID uuid.UUID)
+	ForgetResource(ctx context.Context, resourceName string)
+}
+
+// QuotaChecker enforces per-client-key request and token quotas.
+type QuotaChecker interface {
+	// CheckQuota returns the key's limits and an empty reason when the
+	// request is allowed, or a human-readable reason when it is over quota.
+	CheckQuota(ctx context.Context, keyID uuid.UUID) (domain.ClientKeyLimits, string, error)
 }
 
 // Router resolves a request path to a provider and the upstream path.
@@ -64,6 +71,7 @@ type Deps struct {
 	Audit            AuditRecorder
 	Log              *slog.Logger
 	Limiter          *httpapi.Limiter
+	Quotas           QuotaChecker
 	MaxAttempts      int
 	MaxBodyBytes     int64
 	SpoolMemoryBytes int64
@@ -79,6 +87,7 @@ type Proxy struct {
 	audit        AuditRecorder
 	log          *slog.Logger
 	limiter      *httpapi.Limiter
+	quotas       QuotaChecker
 	maxAttempts  int
 	maxBodyBytes int64
 	spoolMemory  int64
@@ -98,6 +107,7 @@ func New(deps Deps) (*Proxy, error) {
 		audit:        deps.Audit,
 		log:          deps.Log,
 		limiter:      deps.Limiter,
+		quotas:       deps.Quotas,
 		maxAttempts:  deps.MaxAttempts,
 		maxBodyBytes: deps.MaxBodyBytes,
 		spoolMemory:  deps.SpoolMemoryBytes,
@@ -187,7 +197,33 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpapi.WriteError(w, http.StatusUnauthorized, "invalid API key")
 		return
 	}
-	if p.limiter != nil && !p.limiter.Allow(identity.KeyID) {
+	rpm := 0
+	if p.quotas != nil {
+		limits, reason, err := p.quotas.CheckQuota(r.Context(), identity.KeyID)
+		if err != nil {
+			// A quota lookup failure must not take the proxy down.
+			p.log.Warn("quota check failed", "request_id", requestID, "error", err)
+		} else {
+			rpm = limits.RPM
+			if reason != "" {
+				keyID := identity.KeyID
+				p.audit.Record(domain.AuditEntry{
+					RequestID:   requestID,
+					ClientKeyID: &keyID,
+					Method:      r.Method,
+					Path:        r.URL.Path,
+					Model:       modelFromPath(r.URL.Path),
+					StatusCode:  http.StatusTooManyRequests,
+					LatencyMS:   int(p.now().Sub(start).Milliseconds()),
+					Error:       reason,
+					CreatedAt:   p.now(),
+				})
+				httpapi.WriteError(w, http.StatusTooManyRequests, reason)
+				return
+			}
+		}
+	}
+	if p.limiter != nil && !p.limiter.Allow(identity.KeyID, rpm) {
 		httpapi.WriteError(w, http.StatusTooManyRequests, "rate limit exceeded")
 		return
 	}
@@ -221,7 +257,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	target := targetURL(provider, upstreamPath, r.URL)
 	model := modelFromPath(upstreamPath)
-	fileName := fileResourceName(r.Method, upstreamPath)
+	resourceName := resourceFromPath(r.Method, upstreamPath)
 
 	exclude := make([]uuid.UUID, 0, p.maxAttempts)
 	attempts := 0
@@ -230,7 +266,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var usedRoute domain.Route
 
 	for attempts < p.maxAttempts {
-		route, ok := p.pickKey(r.Context(), provider, fileName, attempts == 0, exclude)
+		route, ok := p.pickKey(r.Context(), provider, resourceName, attempts == 0, exclude)
 		if !ok {
 			if lastErr == nil {
 				lastErr = pool.ErrNoKeys
@@ -302,7 +338,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			p.keys.ReportFailure(r.Context(), route.Key.ID, resp.StatusCode, retryAfter, truncate(string(peek), 512))
 		}
 
-		p.respond(w, r, resp, peek, route, identity, attempts, start, model, fileName)
+		p.respond(w, r, resp, peek, route, identity, attempts, start, model, resourceName)
 		return
 	}
 
@@ -384,13 +420,13 @@ func (p *Proxy) failureErrorText(lastErr error, lastFailure *attemptFailure, fal
 	return fallback
 }
 
-// pickKey prefers the sticky key of a Files API resource on the first attempt
+// pickKey prefers the sticky key of a provider resource on the first attempt
 // and falls back to the provider's pool.
-func (p *Proxy) pickKey(ctx context.Context, provider domain.Provider, fileName string,
+func (p *Proxy) pickKey(ctx context.Context, provider domain.Provider, resourceName string,
 	first bool, exclude []uuid.UUID) (domain.Route, bool) {
 
-	if first && fileName != "" {
-		if route, ok := p.keys.StickyKey(ctx, fileName); ok {
+	if first && resourceName != "" {
+		if route, ok := p.keys.StickyKey(ctx, resourceName); ok && route.Provider.ID == provider.ID {
 			return route, true
 		}
 	}
@@ -405,7 +441,7 @@ func (p *Proxy) pickKey(ctx context.Context, provider domain.Provider, fileName 
 // entry once the body has been streamed.
 func (p *Proxy) respond(w http.ResponseWriter, r *http.Request, resp *http.Response,
 	peek []byte, route domain.Route, identity domain.ClientIdentity,
-	attempts int, start time.Time, model, fileName string) {
+	attempts int, start time.Time, model, resourceName string) {
 
 	defer resp.Body.Close()
 
@@ -415,31 +451,44 @@ func (p *Proxy) respond(w http.ResponseWriter, r *http.Request, resp *http.Respo
 	contentType := resp.Header.Get("Content-Type")
 	isUpload := r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/files")
 	var capture *captureBuffer
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 &&
-		(strings.Contains(contentType, "application/json") || fileName != "" || isUpload) {
-		capture = newCaptureBuffer(captureLimit)
+	var streamUsage *usageTracker
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		switch {
+		case strings.Contains(contentType, "text/event-stream") || strings.Contains(contentType, "ndjson"):
+			// Streamed responses are scanned line by line for usage metadata
+			// without buffering the whole stream.
+			streamUsage = &usageTracker{}
+		case strings.Contains(contentType, "application/json") || resourceName != "" || isUpload:
+			capture = newCaptureBuffer(captureLimit)
+		}
 	}
 
 	var src io.Reader = io.MultiReader(bytes.NewReader(peek), resp.Body)
 	if capture != nil {
 		src = io.TeeReader(src, capture)
 	}
+	if streamUsage != nil {
+		src = io.TeeReader(src, streamUsage)
+	}
 	_, copyErr := copyStream(w, src)
 
 	ctx := r.Context()
 	if copyErr == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if isUpload {
-			if name := uploadedFileName(capture); name != "" {
-				p.keys.RememberFile(ctx, name, route.Key.ID)
+		if r.Method == http.MethodPost || r.Method == http.MethodPatch {
+			if name := createdResourceName(capture); name != "" {
+				p.keys.RememberResource(ctx, name, route.Key.ID)
 			}
 		}
-		if r.Method == http.MethodDelete && fileName != "" {
-			p.keys.ForgetFile(ctx, fileName)
+		if r.Method == http.MethodDelete && resourceName != "" {
+			p.keys.ForgetResource(ctx, resourceName)
 		}
 	}
 
 	var promptTokens, totalTokens *int64
-	if capture != nil {
+	if streamUsage != nil {
+		streamUsage.Flush()
+		promptTokens, totalTokens = streamUsage.Usage()
+	} else if capture != nil {
 		promptTokens, totalTokens = parseUsage(capture.Bytes())
 	}
 
@@ -539,23 +588,27 @@ func modelFromPath(path string) string {
 	return ""
 }
 
-var filePathRe = regexp.MustCompile(`^/(?:upload/)?v1(?:alpha|beta)?/files/([^/:]+)$`)
+// resourcePathRe matches single-resource paths of the provider APIs whose
+// resources belong to one upstream project (key): Files API, cachedContents,
+// batches and tunedModels. A trailing action suffix (:cancel, ...) is ignored.
+var resourcePathRe = regexp.MustCompile(`^/(?:upload/)?v1(?:alpha|beta)?/(files|cachedContents|batches|tunedModels)/([^/:]+)`)
 
-// fileResourceName returns the canonical Files API resource name addressed by
-// the request, if any. Listing files has no single resource and returns "".
-func fileResourceName(method, path string) string {
-	if method != http.MethodGet && method != http.MethodDelete {
+// resourceFromPath returns the canonical resource name addressed by the
+// request, e.g. "files/abc" or "cachedContents/xyz", or "" for collection
+// endpoints (create, list) and unrelated paths.
+func resourceFromPath(method, path string) string {
+	if method == http.MethodPost {
 		return ""
 	}
-	if m := filePathRe.FindStringSubmatch(path); m != nil {
-		return "files/" + m[1]
+	if m := resourcePathRe.FindStringSubmatch(path); m != nil {
+		return m[1] + "/" + m[2]
 	}
 	return ""
 }
 
-// uploadedFileName extracts the Files API resource name from an upload
-// response. capture may be nil for non-JSON responses.
-func uploadedFileName(capture *captureBuffer) string {
+// createdResourceName extracts the resource name from a create response.
+// capture may be nil for non-JSON responses.
+func createdResourceName(capture *captureBuffer) string {
 	if capture == nil {
 		return ""
 	}
@@ -572,31 +625,20 @@ func uploadedFileName(capture *captureBuffer) string {
 	if name == "" {
 		name = payload.Name
 	}
-	if !strings.HasPrefix(name, "files/") {
+	prefix, _, ok := strings.Cut(name, "/")
+	if !ok || !stickyResourceTypes[prefix] {
 		return ""
 	}
 	return name
 }
 
-func parseUsage(body []byte) (prompt, total *int64) {
-	var payload struct {
-		UsageMetadata struct {
-			PromptTokenCount *int64 `json:"promptTokenCount"`
-			TotalTokenCount  *int64 `json:"totalTokenCount"`
-		} `json:"usageMetadata"`
-		Usage struct {
-			PromptTokens *int64 `json:"prompt_tokens"`
-			TotalTokens  *int64 `json:"total_tokens"`
-		} `json:"usage"`
-	}
-	if json.Unmarshal(body, &payload) != nil {
-		return nil, nil
-	}
-	prompt, total = payload.UsageMetadata.PromptTokenCount, payload.UsageMetadata.TotalTokenCount
-	if prompt == nil && total == nil {
-		prompt, total = payload.Usage.PromptTokens, payload.Usage.TotalTokens
-	}
-	return prompt, total
+// stickyResourceTypes are the resource collections that are bound to the
+// upstream key (project) that created them.
+var stickyResourceTypes = map[string]bool{
+	"files":          true,
+	"cachedContents": true,
+	"batches":        true,
+	"tunedModels":    true,
 }
 
 func truncate(s string, n int) string {

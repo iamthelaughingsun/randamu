@@ -28,9 +28,9 @@ type Store interface {
 	MarkKeyFailure(ctx context.Context, id uuid.UUID, cooldownUntil time.Time, message string) error
 	MarkKeyInvalid(ctx context.Context, id uuid.UUID, message string) error
 	GetProvider(ctx context.Context, id uuid.UUID) (domain.Provider, error)
-	FileRoute(ctx context.Context, fileName string) (domain.FileRoute, error)
-	RememberFile(ctx context.Context, fileName string, keyID uuid.UUID) error
-	ForgetFile(ctx context.Context, fileName string) error
+	ResourceRoute(ctx context.Context, resourceName string) (domain.ResourceRoute, error)
+	RememberResource(ctx context.Context, resourceName string, keyID uuid.UUID) error
+	ForgetResource(ctx context.Context, resourceName string) error
 }
 
 // Pool distributes requests over the stored upstream keys of each provider.
@@ -82,10 +82,11 @@ func (p *Pool) Acquire(ctx context.Context, provider domain.Provider, exclude []
 	return domain.Route{Key: key, Provider: provider}, nil
 }
 
-// StickyKey returns the key that owns a Files API resource, if it is healthy,
-// together with its provider.
-func (p *Pool) StickyKey(ctx context.Context, fileName string) (domain.Route, bool) {
-	route, err := p.store.FileRoute(ctx, fileName)
+// StickyKey returns the key that owns a provider resource (Files API,
+// cachedContents, batches, tunedModels), if it is healthy, together with its
+// provider.
+func (p *Pool) StickyKey(ctx context.Context, resourceName string) (domain.Route, bool) {
+	route, err := p.store.ResourceRoute(ctx, resourceName)
 	if err != nil {
 		return domain.Route{}, false
 	}
@@ -158,16 +159,16 @@ func (p *Pool) ReportFailure(ctx context.Context, id uuid.UUID, status int, retr
 	}
 }
 
-// RememberFile records the key that created a file.
-func (p *Pool) RememberFile(ctx context.Context, fileName string, keyID uuid.UUID) {
-	if err := p.store.RememberFile(ctx, fileName, keyID); err != nil {
-		p.log.Error("remember file route", "file", fileName, "error", err)
+// RememberResource records the key that created a provider resource.
+func (p *Pool) RememberResource(ctx context.Context, resourceName string, keyID uuid.UUID) {
+	if err := p.store.RememberResource(ctx, resourceName, keyID); err != nil {
+		p.log.Error("remember resource route", "resource", resourceName, "error", err)
 	}
 }
 
-// ForgetFile drops the sticky route of a deleted file.
-func (p *Pool) ForgetFile(ctx context.Context, fileName string) {
-	if err := p.store.ForgetFile(ctx, fileName); err != nil {
-		p.log.Error("forget file route", "file", fileName, "error", err)
+// ForgetResource drops the sticky route of a deleted resource.
+func (p *Pool) ForgetResource(ctx context.Context, resourceName string) {
+	if err := p.store.ForgetResource(ctx, resourceName); err != nil {
+		p.log.Error("forget resource route", "resource", resourceName, "error", err)
 	}
 }

@@ -98,6 +98,7 @@ func run() error {
 		Audit:            auditWriter,
 		Log:              logger,
 		Limiter:          httpapi.NewLimiter(cfg.RateLimitRPM),
+		Quotas:           st,
 		MaxAttempts:      cfg.MaxAttempts,
 		MaxBodyBytes:     cfg.MaxBodyBytes,
 		SpoolMemoryBytes: cfg.SpoolMemory,

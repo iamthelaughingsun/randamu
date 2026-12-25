@@ -6,6 +6,10 @@ TEST_DATABASE_URL ?= postgres://randamu:randamu@localhost:5432/randamu?sslmode=d
 build:
 	go build -trimpath -o $(BINARY) ./cmd/randamu
 
+# Пересобрать админку (React + Skeleton) в internal/admin/ui/dist.
+ui:
+	cd web && npm ci && npm run build
+
 run:
 	go run ./cmd/randamu
 

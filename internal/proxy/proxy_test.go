@@ -51,6 +51,7 @@ type fakeKeys struct {
 	sticky     map[string]domain.Key
 	remembered map[string]uuid.UUID
 	forgotten  []string
+	provider   domain.Provider
 }
 
 func (f *fakeKeys) Acquire(_ context.Context, provider domain.Provider, exclude []uuid.UUID) (domain.Route, error) {
@@ -82,37 +83,40 @@ func (f *fakeKeys) ReportFailure(_ context.Context, id uuid.UUID, status int, re
 	f.failures = append(f.failures, failureRecord{id: id, status: status, retryAfter: retryAfter})
 }
 
-func (f *fakeKeys) StickyKey(_ context.Context, fileName string) (domain.Route, bool) {
+func (f *fakeKeys) StickyKey(_ context.Context, resourceName string) (domain.Route, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	key, ok := f.sticky[fileName]
+	key, ok := f.sticky[resourceName]
 	if !ok {
 		return domain.Route{}, false
 	}
-	return domain.Route{Key: key,
-		Provider: domain.Provider{Name: "gemini", Kind: domain.ProviderGemini}}, true
+	provider := f.provider
+	if provider.ID == uuid.Nil {
+		provider = domain.Provider{Name: "gemini", Kind: domain.ProviderGemini}
+	}
+	return domain.Route{Key: key, Provider: provider}, true
 }
 
-func (f *fakeKeys) RememberFile(_ context.Context, fileName string, keyID uuid.UUID) {
+func (f *fakeKeys) RememberResource(_ context.Context, resourceName string, keyID uuid.UUID) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.remembered == nil {
 		f.remembered = map[string]uuid.UUID{}
 	}
-	f.remembered[fileName] = keyID
+	f.remembered[resourceName] = keyID
 	if f.sticky == nil {
 		f.sticky = map[string]domain.Key{}
 	}
 	if key, ok := f.handed[keyID]; ok {
-		f.sticky[fileName] = key
+		f.sticky[resourceName] = key
 	}
 }
 
-func (f *fakeKeys) ForgetFile(_ context.Context, fileName string) {
+func (f *fakeKeys) ForgetResource(_ context.Context, resourceName string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.forgotten = append(f.forgotten, fileName)
-	delete(f.sticky, fileName)
+	f.forgotten = append(f.forgotten, resourceName)
+	delete(f.sticky, resourceName)
 }
 
 func (f *fakeKeys) snapshot() (acquired []uuid.UUID, successes []uuid.UUID, failures []failureRecord, excluded [][]uuid.UUID) {
@@ -203,6 +207,7 @@ func newTestEnvWithProvider(t *testing.T, provider domain.Provider, resolvedPath
 		userID:   uuid.New(),
 		provider: provider,
 	}
+	keys.provider = provider
 	auth := &fakeAuth{identities: map[string]domain.ClientIdentity{
 		hex.EncodeToString(authkey.Hash(testClientKey)): {KeyID: env.keyID, UserID: env.userID},
 	}}

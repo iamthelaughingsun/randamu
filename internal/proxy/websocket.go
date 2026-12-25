@@ -3,8 +3,11 @@ package proxy
 import (
 	"bufio"
 	"crypto/tls"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -85,6 +88,12 @@ func (p *Proxy) serveWebSocket(w http.ResponseWriter, r *http.Request, identity 
 				return
 			}
 			p.keys.ReportSuccess(r.Context(), route.Key.ID)
+			// Server frames may carry usage metadata (Gemini Live sends
+			// usageMetadata; OpenAI realtime sends usage in response.done),
+			// so the frame stream is parsed while it is relayed.
+			usage := &usageTracker{}
+			finishWebSocket(clientConn, clientRW, upstreamConn, upstreamReader, resp, usage)
+			promptTokens, totalTokens := usage.Usage()
 			p.audit.Record(domain.AuditEntry{
 				RequestID:      requestID,
 				ClientKeyID:    &identity.KeyID,
@@ -97,9 +106,10 @@ func (p *Proxy) serveWebSocket(w http.ResponseWriter, r *http.Request, identity 
 				UpstreamStatus: http.StatusSwitchingProtocols,
 				Attempts:       attempts,
 				LatencyMS:      int(p.now().Sub(start).Milliseconds()),
+				PromptTokens:   promptTokens,
+				TotalTokens:    totalTokens,
 				CreatedAt:      p.now(),
 			})
-			finishWebSocket(clientConn, clientRW, upstreamConn, upstreamReader, resp)
 			return
 		}
 
@@ -228,7 +238,8 @@ func (p *Proxy) dialWebSocketUpstream(r *http.Request, route domain.Route, upstr
 }
 
 // finishWebSocket relays bytes in both directions until either side closes.
-func finishWebSocket(client net.Conn, clientRW *bufio.ReadWriter, upstream net.Conn, upstreamReader *bufio.Reader, resp *http.Response) {
+// Server-to-client frames are parsed for usage metadata on the way through.
+func finishWebSocket(client net.Conn, clientRW *bufio.ReadWriter, upstream net.Conn, upstreamReader *bufio.Reader, resp *http.Response, usage *usageTracker) {
 	defer client.Close()
 	defer upstream.Close()
 	defer resp.Body.Close()
@@ -240,7 +251,99 @@ func finishWebSocket(client net.Conn, clientRW *bufio.ReadWriter, upstream net.C
 		_, _ = io.Copy(upstream, clientRW.Reader)
 		_ = upstream.SetReadDeadline(time.Now().Add(wsCloseGrace))
 	}()
-	_, _ = io.Copy(client, upstreamReader)
+	_ = relayWebSocketFrames(client, upstreamReader, usage)
 	_ = client.SetReadDeadline(time.Now().Add(wsCloseGrace))
 	<-done
+}
+
+// relayWebSocketFrames copies WebSocket frames from src to dst unchanged and
+// extracts usage metadata from text frames. Server frames are unmasked per
+// RFC 6455; masked frames are relayed without parsing.
+func relayWebSocketFrames(dst net.Conn, src *bufio.Reader, usage *usageTracker) error {
+	var msg []byte
+	textMsg := false
+	tooBig := false
+
+	for {
+		var hdr [2]byte
+		if _, err := io.ReadFull(src, hdr[:]); err != nil {
+			return err
+		}
+		fin := hdr[0]&0x80 != 0
+		opcode := hdr[0] & 0x0f
+		masked := hdr[1]&0x80 != 0
+		length := int64(hdr[1] & 0x7f)
+		header := append([]byte(nil), hdr[:]...)
+
+		switch length {
+		case 126:
+			var ext [2]byte
+			if _, err := io.ReadFull(src, ext[:]); err != nil {
+				return err
+			}
+			length = int64(binary.BigEndian.Uint16(ext[:]))
+			header = append(header, ext[:]...)
+		case 127:
+			var ext [8]byte
+			if _, err := io.ReadFull(src, ext[:]); err != nil {
+				return err
+			}
+			u := binary.BigEndian.Uint64(ext[:])
+			if u > math.MaxInt64 {
+				return errors.New("websocket frame too large")
+			}
+			length = int64(u)
+			header = append(header, ext[:]...)
+		}
+		if masked {
+			var mask [4]byte
+			if _, err := io.ReadFull(src, mask[:]); err != nil {
+				return err
+			}
+			header = append(header, mask[:]...)
+		}
+		if _, err := dst.Write(header); err != nil {
+			return err
+		}
+
+		control := opcode >= 0x8
+		if opcode == 0x1 {
+			textMsg = !control
+			msg = msg[:0]
+			tooBig = false
+		}
+		collect := !control && !masked && (opcode == 0x1 || (opcode == 0x0 && textMsg))
+
+		buf := make([]byte, 32*1024)
+		remaining := length
+		for remaining > 0 {
+			n := int64(len(buf))
+			if remaining < n {
+				n = remaining
+			}
+			if _, err := io.ReadFull(src, buf[:n]); err != nil {
+				return err
+			}
+			chunk := buf[:n]
+			if _, err := dst.Write(chunk); err != nil {
+				return err
+			}
+			if collect && !tooBig {
+				if len(msg)+len(chunk) > maxUsageLine {
+					tooBig = true
+					msg = msg[:0]
+				} else {
+					msg = append(msg, chunk...)
+				}
+			}
+			remaining -= n
+		}
+		if fin {
+			if collect && !tooBig && len(msg) > 0 {
+				usage.ParseMessage(msg)
+			}
+			msg = msg[:0]
+			textMsg = false
+		}
+	}
 }

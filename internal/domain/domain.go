@@ -17,6 +17,15 @@ type User struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// ClientKeyLimits are the per-key quotas. Zero means "no limit"; RPM = 0
+// falls back to the global rate limit setting.
+type ClientKeyLimits struct {
+	RPM           int   `json:"rpm"`
+	RPD           int   `json:"rpd"`
+	DailyTokens   int64 `json:"daily_tokens"`
+	MonthlyTokens int64 `json:"monthly_tokens"`
+}
+
 // ClientKey is an API key issued by randamu to a user. Only its hash is
 // stored; the plaintext value is shown exactly once at creation time.
 type ClientKey struct {
@@ -26,6 +35,16 @@ type ClientKey struct {
 	Prefix    string     `json:"prefix"`
 	CreatedAt time.Time  `json:"created_at"`
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	ClientKeyLimits
+}
+
+// ClientKeyUsage is the quota consumption of one client key: requests and
+// tokens since the current UTC day and month started.
+type ClientKeyUsage struct {
+	ClientKeyLimits
+	RequestsToday   int64 `json:"requests_today"`
+	TokensToday     int64 `json:"tokens_today"`
+	TokensThisMonth int64 `json:"tokens_this_month"`
 }
 
 // ClientIdentity is the authenticated caller behind a proxied request.
@@ -126,12 +145,33 @@ type AuditEntry struct {
 	CreatedAt      time.Time
 }
 
-// FileRoute remembers which upstream key created a Files API resource, so
-// subsequent operations on that file hit the same upstream project.
-type FileRoute struct {
-	FileName      string    `json:"file_name"`
+// ResourceRoute remembers which upstream key created a provider resource
+// (files, cachedContents, batches, tunedModels), so subsequent operations on
+// that resource hit the same upstream project.
+type ResourceRoute struct {
+	ResourceName  string    `json:"resource_name"`
 	UpstreamKeyID uuid.UUID `json:"upstream_key_id"`
 	CreatedAt     time.Time `json:"created_at"`
+}
+
+// RequestLogEntry is one recorded proxied request returned by the admin API.
+type RequestLogEntry struct {
+	ID             int64      `json:"id"`
+	RequestID      string     `json:"request_id"`
+	ClientKeyID    *uuid.UUID `json:"client_key_id,omitempty"`
+	UpstreamKeyID  *uuid.UUID `json:"upstream_key_id,omitempty"`
+	ProviderID     *uuid.UUID `json:"provider_id,omitempty"`
+	Method         string     `json:"method"`
+	Path           string     `json:"path"`
+	Model          string     `json:"model"`
+	StatusCode     int        `json:"status_code"`
+	UpstreamStatus int        `json:"upstream_status"`
+	Attempts       int        `json:"attempts"`
+	LatencyMS      int        `json:"latency_ms"`
+	PromptTokens   *int64     `json:"prompt_tokens,omitempty"`
+	TotalTokens    *int64     `json:"total_tokens,omitempty"`
+	Error          string     `json:"error,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
 }
 
 // PoolStats is the aggregate health of the upstream key pool.

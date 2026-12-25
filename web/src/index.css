@@ -1,0 +1,31 @@
+@import "tailwindcss";
+@import "@skeletonlabs/skeleton";
+@import "@skeletonlabs/skeleton-react";
+@import "@skeletonlabs/skeleton/themes/cerberus";
+@plugin "@tailwindcss/forms";
+
+/* Allow forcing the mode with <html data-mode="dark|light"> (Skeleton's
+   data-attribute strategy). Without the attribute the OS preference wins. */
+@custom-variant dark (&:where([data-mode=dark], [data-mode=dark] *));
+
+[data-mode="dark"] {
+	color-scheme: dark;
+	--lightningcss-light: ;
+	--lightningcss-dark: initial;
+}
+
+[data-mode="light"] {
+	color-scheme: light;
+	--lightningcss-light: initial;
+	--lightningcss-dark: ;
+}
+
+html,
+body {
+	min-height: 100%;
+}
+
+.btn:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}

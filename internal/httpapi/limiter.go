@@ -8,35 +8,47 @@ import (
 	"github.com/google/uuid"
 )
 
-// Limiter is an in-memory token bucket per client key. A nil Limiter allows
-// everything, which is how the rate limit is disabled.
+// Limiter is an in-memory token bucket per client key. The default RPM comes
+// from the global configuration; a positive per-key RPM overrides it. A zero
+// RPM (default and override) disables limiting for the key.
 type Limiter struct {
-	mu        sync.Mutex
-	rpm       float64
-	buckets   map[uuid.UUID]*bucket
-	lastSweep time.Time
+	mu         sync.Mutex
+	defaultRPM float64
+	buckets    map[uuid.UUID]*bucket
+	lastSweep  time.Time
 }
 
 type bucket struct {
+	rpm    float64
 	tokens float64
 	last   time.Time
 }
 
-// NewLimiter returns nil when rpm <= 0 (disabled).
+// NewLimiter returns a Limiter with the given default requests-per-minute
+// limit. The limiter is never nil, so per-key overrides keep working when the
+// global default is 0 (disabled).
 func NewLimiter(rpm int) *Limiter {
-	if rpm <= 0 {
-		return nil
+	if rpm < 0 {
+		rpm = 0
 	}
 	return &Limiter{
-		rpm:       float64(rpm),
-		buckets:   make(map[uuid.UUID]*bucket),
-		lastSweep: time.Now(),
+		defaultRPM: float64(rpm),
+		buckets:    make(map[uuid.UUID]*bucket),
+		lastSweep:  time.Now(),
 	}
 }
 
-// Allow consumes one token for id if available.
-func (l *Limiter) Allow(id uuid.UUID) bool {
+// Allow consumes one token for id if available. rpmOverride > 0 replaces the
+// default RPM for this key.
+func (l *Limiter) Allow(id uuid.UUID, rpmOverride int) bool {
 	if l == nil {
+		return true
+	}
+	rpm := l.defaultRPM
+	if rpmOverride > 0 {
+		rpm = float64(rpmOverride)
+	}
+	if rpm <= 0 {
 		return true
 	}
 	now := time.Now()
@@ -45,12 +57,12 @@ func (l *Limiter) Allow(id uuid.UUID) bool {
 	defer l.mu.Unlock()
 
 	b, ok := l.buckets[id]
-	if !ok {
-		b = &bucket{tokens: l.rpm, last: now}
+	if !ok || b.rpm != rpm {
+		b = &bucket{rpm: rpm, tokens: rpm, last: now}
 		l.buckets[id] = b
 	}
 	elapsed := now.Sub(b.last).Seconds()
-	b.tokens = math.Min(l.rpm, b.tokens+elapsed*l.rpm/60)
+	b.tokens = math.Min(b.rpm, b.tokens+elapsed*b.rpm/60)
 	b.last = now
 
 	l.sweep(now)

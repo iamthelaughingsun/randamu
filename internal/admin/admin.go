@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/mail"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -35,8 +36,12 @@ type Store interface {
 
 	CreateUser(ctx context.Context, email, name string) (domain.User, error)
 	ListUsers(ctx context.Context) ([]domain.User, error)
-	CreateClientKey(ctx context.Context, userID uuid.UUID, name string, keyHash []byte, prefix string) (domain.ClientKey, error)
+	CreateClientKey(ctx context.Context, userID uuid.UUID, name string, keyHash []byte, prefix string,
+		limits domain.ClientKeyLimits) (domain.ClientKey, error)
 	ListClientKeys(ctx context.Context) ([]domain.ClientKey, error)
+	GetClientKey(ctx context.Context, id uuid.UUID) (domain.ClientKey, error)
+	UpdateClientKeyLimits(ctx context.Context, id uuid.UUID, limits domain.ClientKeyLimits) error
+	ClientKeyUsage(ctx context.Context, id uuid.UUID) (domain.ClientKeyUsage, error)
 	RevokeClientKey(ctx context.Context, id uuid.UUID) error
 
 	CreateUpstreamKey(ctx context.Context, providerID uuid.UUID, owner *uuid.UUID,
@@ -46,6 +51,7 @@ type Store interface {
 	DeleteUpstreamKey(ctx context.Context, id uuid.UUID) error
 
 	Stats(ctx context.Context) (domain.Stats, error)
+	ListRequestLogs(ctx context.Context, f store.RequestLogFilter) ([]domain.RequestLogEntry, error)
 }
 
 // Handler serves /admin/v1 routes.
@@ -74,6 +80,8 @@ func New(st Store, box *secrets.Box, adminToken string, log *slog.Logger) *Handl
 	h.mux.HandleFunc("POST /admin/v1/users", h.createUser)
 	h.mux.HandleFunc("POST /admin/v1/users/{id}/client-keys", h.createClientKey)
 	h.mux.HandleFunc("GET /admin/v1/client-keys", h.listClientKeys)
+	h.mux.HandleFunc("PATCH /admin/v1/client-keys/{id}", h.updateClientKey)
+	h.mux.HandleFunc("GET /admin/v1/client-keys/{id}/usage", h.clientKeyUsage)
 	h.mux.HandleFunc("DELETE /admin/v1/client-keys/{id}", h.revokeClientKey)
 
 	h.mux.HandleFunc("GET /admin/v1/upstream-keys", h.listUpstreamKeys)
@@ -83,11 +91,17 @@ func New(st Store, box *secrets.Box, adminToken string, log *slog.Logger) *Handl
 	h.mux.HandleFunc("DELETE /admin/v1/upstream-keys/{id}", h.deleteUpstreamKey)
 
 	h.mux.HandleFunc("GET /admin/v1/stats", h.stats)
+	h.mux.HandleFunc("GET /admin/v1/logs", h.listLogs)
 	return h
 }
 
-// ServeHTTP enforces the admin bearer token, then routes the request.
+// ServeHTTP serves the embedded admin UI for plain GET requests and enforces
+// the admin bearer token on the /admin/v1 API.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/admin/v1/") {
+		h.serveUI(w, r)
+		return
+	}
 	if !tokenEqual(httpapi.APIKey(r), h.token) {
 		httpapi.WriteError(w, http.StatusUnauthorized, "valid admin token required")
 		return
@@ -303,10 +317,22 @@ func (h *Handler) createClientKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name string `json:"name"`
+		Name          string `json:"name"`
+		RPM           int    `json:"rpm"`
+		RPD           int    `json:"rpd"`
+		DailyTokens   int64  `json:"daily_tokens"`
+		MonthlyTokens int64  `json:"monthly_tokens"`
 	}
 	if err := httpapi.ReadJSON(w, r, &body); err != nil {
 		httpapi.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	limits := domain.ClientKeyLimits{
+		RPM: body.RPM, RPD: body.RPD,
+		DailyTokens: body.DailyTokens, MonthlyTokens: body.MonthlyTokens,
+	}
+	if limits.RPM < 0 || limits.RPD < 0 || limits.DailyTokens < 0 || limits.MonthlyTokens < 0 {
+		httpapi.WriteError(w, http.StatusBadRequest, "limits must not be negative")
 		return
 	}
 
@@ -315,7 +341,7 @@ func (h *Handler) createClientKey(w http.ResponseWriter, r *http.Request) {
 		h.internal(w, "generate client key", err)
 		return
 	}
-	key, err := h.store.CreateClientKey(r.Context(), userID, strings.TrimSpace(body.Name), hash, prefix)
+	key, err := h.store.CreateClientKey(r.Context(), userID, strings.TrimSpace(body.Name), hash, prefix, limits)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		httpapi.WriteError(w, http.StatusNotFound, "user not found")
@@ -333,6 +359,76 @@ func (h *Handler) listClientKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpapi.WriteJSON(w, http.StatusOK, keys)
+}
+
+func (h *Handler) updateClientKey(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.pathID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		RPM           *int   `json:"rpm"`
+		RPD           *int   `json:"rpd"`
+		DailyTokens   *int64 `json:"daily_tokens"`
+		MonthlyTokens *int64 `json:"monthly_tokens"`
+	}
+	if err := httpapi.ReadJSON(w, r, &body); err != nil {
+		httpapi.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	current, err := h.store.GetClientKey(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			httpapi.WriteError(w, http.StatusNotFound, "client key not found")
+			return
+		}
+		h.internal(w, "get client key", err)
+		return
+	}
+	limits := current.ClientKeyLimits
+	if body.RPM != nil {
+		limits.RPM = *body.RPM
+	}
+	if body.RPD != nil {
+		limits.RPD = *body.RPD
+	}
+	if body.DailyTokens != nil {
+		limits.DailyTokens = *body.DailyTokens
+	}
+	if body.MonthlyTokens != nil {
+		limits.MonthlyTokens = *body.MonthlyTokens
+	}
+	if limits.RPM < 0 || limits.RPD < 0 || limits.DailyTokens < 0 || limits.MonthlyTokens < 0 {
+		httpapi.WriteError(w, http.StatusBadRequest, "limits must not be negative")
+		return
+	}
+	if err := h.store.UpdateClientKeyLimits(r.Context(), id, limits); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			httpapi.WriteError(w, http.StatusNotFound, "client key not found or revoked")
+			return
+		}
+		h.internal(w, "update client key limits", err)
+		return
+	}
+	current.ClientKeyLimits = limits
+	httpapi.WriteJSON(w, http.StatusOK, current)
+}
+
+func (h *Handler) clientKeyUsage(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.pathID(w, r)
+	if !ok {
+		return
+	}
+	usage, err := h.store.ClientKeyUsage(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			httpapi.WriteError(w, http.StatusNotFound, "client key not found")
+			return
+		}
+		h.internal(w, "client key usage", err)
+		return
+	}
+	httpapi.WriteJSON(w, http.StatusOK, usage)
 }
 
 func (h *Handler) revokeClientKey(w http.ResponseWriter, r *http.Request) {
@@ -462,6 +558,57 @@ func (h *Handler) deleteUpstreamKey(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+func (h *Handler) listLogs(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var f store.RequestLogFilter
+	if raw := strings.TrimSpace(q.Get("client_key_id")); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			httpapi.WriteError(w, http.StatusBadRequest, "client_key_id must be a UUID")
+			return
+		}
+		f.ClientKeyID = &id
+	}
+	if raw := strings.TrimSpace(q.Get("provider_id")); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			httpapi.WriteError(w, http.StatusBadRequest, "provider_id must be a UUID")
+			return
+		}
+		f.ProviderID = &id
+	}
+	if raw := strings.TrimSpace(q.Get("status")); raw != "" {
+		status, err := strconv.Atoi(raw)
+		if err != nil {
+			httpapi.WriteError(w, http.StatusBadRequest, "status must be an integer")
+			return
+		}
+		f.Status = &status
+	}
+	if raw := strings.TrimSpace(q.Get("before_id")); raw != "" {
+		before, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || before < 0 {
+			httpapi.WriteError(w, http.StatusBadRequest, "before_id must be a non-negative integer")
+			return
+		}
+		f.BeforeID = before
+	}
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil || limit <= 0 {
+			httpapi.WriteError(w, http.StatusBadRequest, "limit must be a positive integer")
+			return
+		}
+		f.Limit = limit
+	}
+	entries, err := h.store.ListRequestLogs(r.Context(), f)
+	if err != nil {
+		h.internal(w, "list logs", err)
+		return
+	}
+	httpapi.WriteJSON(w, http.StatusOK, entries)
 }
 
 func (h *Handler) stats(w http.ResponseWriter, r *http.Request) {

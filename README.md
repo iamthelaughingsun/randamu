@@ -47,16 +47,21 @@
   инвалидация ключей с 401.
 - Ретраи с другим ключом при 429/401/403/408/5xx. Тело запроса спулится в память (до 8 MiB) или
   во временный файл, поэтому может быть воспроизведено для повторной попытки.
-- Sticky-маршрутизация Files API: файл, загруженный ключом A, скачивается и удаляется тем же
-  ключом A (иначе Gemini вернул бы 404, ведь файлы принадлежат проекту ключа).
+- Sticky-маршрутизация ресурсов, привязанных к проекту ключа: `files`, `cachedContents`,
+  `batches`, `tunedModels`. Ресурс, созданный ключом A, дальше читается, меняется и удаляется тем
+  же ключом A (иначе Gemini вернул бы 404 — ресурсы принадлежат проекту ключа).
 - Входящий ключ никогда не уходит в Google: подменяется `x-goog-api-key`, `Authorization`
   и query-параметр `key`; при редиректах на другой хост секретные заголовки удаляются.
 - Шифрование ключей Gemini на диске: AES-256-GCM, в базе только шифротекст и SHA-256
   fingerprint для дедупликации. Ключи randamu хранятся только в виде SHA-256 хеша.
 - Асинхронный аудит запросов (токены, статус, задержка, попытки, модель, ключ) с batch-записью
-  через `COPY`, не тормозящий прокси.
-- Admin REST API, health/readiness эндпоинты, graceful shutdown, структурные JSON-логи,
-  встроенные миграции с advisory lock, опциональный rate limit на клиентский ключ.
+  через `COPY`, не тормозящий прокси. Токены учитываются и в SSE-стриме (последний
+  `usage`/`usageMetadata` чанк), и в WebSocket (Gemini Live `usageMetadata`, OpenAI realtime
+  `response.usage`).
+- Квоты на клиентский ключ: RPM, запросов в сутки (RPD), токенов в сутки и в месяц (UTC).
+  0 = без лимита; RPM = 0 использует общий `RANDAMU_RATE_LIMIT_RPM`. Превышение — 429.
+- Admin REST API + встроенная веб-панель (`/admin/`, React + Skeleton), health/readiness
+  эндпоинты, graceful shutdown, структурные JSON-логи, встроенные миграции с advisory lock.
 
 ## Быстрый старт
 
@@ -131,11 +136,25 @@ curl -s -H "$AUTH" -X POST $BASE/admin/v1/upstream-keys/<ID>/disable
 curl -s -H "$AUTH" -X POST $BASE/admin/v1/upstream-keys/<ID>/enable
 curl -s -H "$AUTH" -X DELETE $BASE/admin/v1/upstream-keys/<ID>
 
-# Клиентские ключи и статистика
+# Клиентские ключи (лимиты задаются при создании: rpm, rpd, daily_tokens, monthly_tokens)
+curl -s -H "$AUTH" -X POST $BASE/admin/v1/users/<USER_ID>/client-keys \
+  -d '{"name":"laptop","rpm":60,"rpd":1000,"daily_tokens":2000000,"monthly_tokens":20000000}'
 curl -s -H "$AUTH" $BASE/admin/v1/client-keys
+# Изменить лимиты (0 = без лимита)
+curl -s -H "$AUTH" -X PATCH $BASE/admin/v1/client-keys/<ID> \
+  -d '{"rpd":5000,"daily_tokens":0}'
+# Расход ключа за сегодня/месяц относительно лимитов
+curl -s -H "$AUTH" $BASE/admin/v1/client-keys/<ID>/usage
 curl -s -H "$AUTH" -X DELETE $BASE/admin/v1/client-keys/<ID>
+
+# Статистика и журнал запросов (?limit=&client_key_id=&provider_id=&status=&before_id=)
 curl -s -H "$AUTH" $BASE/admin/v1/stats
+curl -s -H "$AUTH" "$BASE/admin/v1/logs?limit=100&status=429"
 ```
+
+Веб-панель доступна по адресу `/admin/`: она сама спросит admin-токен и работает через тот же
+Admin API. Страница и статика отдаются без токена, секретов в ней нет; все данные — только через
+`/admin/v1/*` с `Authorization: Bearer <admin token>`.
 
 ## Использование прокси
 
@@ -205,21 +224,25 @@ asyncio.run(main())
 
 - WebSocket проксируется в режиме HTTP/1.1 Upgrade (как у Gemini Live API). Экспериментальный
   WebSocket поверх HTTP/2 (RFC 8441) не поддерживается.
-- Sticky-маршрутизация реализована для Files API. Остальные ресурсы, привязанные к проекту
-  ключа (`cachedContents`, `batches`, `tunedModels`), при ротации ключей могут быть недоступны.
-- Токены usage из аудита парсятся для JSON-ответов; для SSE-стрима и WebSocket сохраняются
-  только статус, задержка и модель.
+- Sticky-маршрутизация покрывает `files`, `cachedContents`, `batches`, `tunedModels`.
+  Операции над `operations/*` и остальные ресурсы к ключу не привязаны.
+- В WebSocket аудит-запись пишется после закрытия сессии (с суммарными токенами и длительностью),
+  а не при установке соединения.
 - Файлы и тела запросов больше `RANDAMU_MAX_BODY_BYTES` отклоняются с 413.
 
 ## Разработка
 
 ```bash
-make build          # bin/randamu
+make ui             # админка: npm ci && npm run build в web/ (→ internal/admin/ui/dist)
+make build          # bin/randamu (админка встраивается в бинарник)
 make test           # unit-тесты с -race
 make db-up          # PostgreSQL в Docker
 make test-integration  # e2e-тесты против реальной БД (TEST_DATABASE_URL)
 make vet            # go vet
 ```
+
+Админка — React + TypeScript + Vite + [Skeleton](https://www.skeleton.dev/) в `web/`.
+Для разработки: `cd web && npm run dev` (проксирует `/admin/v1` на `localhost:8080`).
 
 Подборка бесплатных провайдеров инференса с суточными лимитами:
 [docs/free-inference-providers.md](docs/free-inference-providers.md).
@@ -240,4 +263,6 @@ internal/proxy/       реверс-прокси: спулинг тела, retry,
 internal/registry/    маршрутизация пути запроса на провайдера (кэш на несколько секунд)
 internal/store/       слой PostgreSQL
 internal/e2e/         интеграционные тесты (нужна реальная БД)
+internal/admin/ui/    placeholder и собранная админка (dist/ не коммитится)
+web/                  исходники админки: React + Skeleton + Vite
 ```
