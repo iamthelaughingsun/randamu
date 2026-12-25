@@ -61,7 +61,7 @@
 .user-app .card { background: #2a1c47; color: #fbf8ff; border-color: #514071; box-shadow: 0 3px 0 #120a24; }
 .user-app-header, .user-app [role="tablist"] { background: #211538; border-color: #514071; }
 .brand-name { color: #fff; }
-.brand-robot, .chat-heading img, .chat-welcome img, .flow-robot { background: #eee4ff; border-radius: .6rem; padding: .3rem; }
+.brand-robot, .chat-heading img, .chat-welcome img, .flow-robot { background: transparent; padding: 0; image-rendering: pixelated; }
 .user-app [role="tab"] { color: #d7cbea; }
 .user-app [role="tab"][aria-selected="true"] { color: #fff; background: #633ba0; }
 .user-app .preset-tonal { color: #fff; background: #53367b; }

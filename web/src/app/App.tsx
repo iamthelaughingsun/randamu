@@ -19,7 +19,7 @@ function fmt(n: number): string {
 }
 
 function Robot({ className = "" }: { className?: string }) {
-	return <img className={className} src="/assets/mascot.webp" alt="" aria-hidden="true" />;
+	return <img className={className} src="/assets/mascot-apple.webp" alt="" aria-hidden="true" />;
 }
 
 export default function App() {

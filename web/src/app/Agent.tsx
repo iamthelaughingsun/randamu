@@ -96,7 +96,7 @@ export default function Agent() {
 		<div className="space-y-4">
 			<section className="chat-card card preset-filled-surface-100-900 flex flex-col gap-3 p-4">
 				<div className="flex items-center justify-between gap-2">
-					<div className="chat-heading"><img src="/assets/mascot.webp" alt="" aria-hidden="true" /><div><h2 className="h4">Твой ИИ-агент</h2><p>Поможет с любой задачей</p></div></div>
+					<div className="chat-heading"><img src="/assets/mascot-apple.webp" alt="" aria-hidden="true" /><div><h2 className="h4">Твой ИИ-агент</h2><p>Поможет с любой задачей</p></div></div>
 					<button type="button" className="btn btn-sm preset-tonal" onClick={() => void reset()}>
 						Очистить чат
 					</button>
@@ -104,7 +104,7 @@ export default function Agent() {
 
 				<div className="chat-messages max-h-[55vh] min-h-40 space-y-3 overflow-y-auto pr-1" aria-live="polite" aria-label="Сообщения чата">
 					{messages.length === 0 && (
-						<div className="chat-welcome"><img src="/assets/mascot.webp" alt="" aria-hidden="true" /><span className="pixel-label">ВАШ ПОМОЩНИК</span><h3>Привет! Что создадим?</h3><p>Попросите меня собрать презентацию, подготовить отчёт или написать программу. Готовые файлы появятся ниже.</p></div>
+						<div className="chat-welcome"><img src="/assets/mascot-apple.webp" alt="" aria-hidden="true" /><span className="pixel-label">ВАШ ПОМОЩНИК</span><h3>Привет! Что создадим?</h3><p>Попросите меня собрать презентацию, подготовить отчёт или написать программу. Готовые файлы появятся ниже.</p></div>
 					)}
 					{messages.map((m, i) => (
 						<div
