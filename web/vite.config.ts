@@ -32,6 +32,7 @@ export default defineConfig({
 		proxy: {
 			"/admin/v1": "http://localhost:8080",
 			"/app/v1": "http://localhost:8080",
+			"/agent/v1": "http://localhost:8080",
 		},
 	},
 });

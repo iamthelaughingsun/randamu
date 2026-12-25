@@ -43,8 +43,13 @@ async function request<T>(prefix: string, path: string, init: RequestInit = {}):
 		}
 	}
 	if (!resp.ok) {
-		const envelope = data as { error?: { message?: string } } | null;
-		throw new ApiError(resp.status, envelope?.error?.message ?? `HTTP ${resp.status}`);
+		if (resp.status === 401 && token && getToken() === token && !path.startsWith("/auth/")) {
+			clearToken();
+			window.dispatchEvent(new Event("randamu:unauthorized"));
+		}
+		const envelope = data as { error?: { message?: string }; detail?: unknown } | null;
+		const detail = typeof envelope?.detail === "string" ? envelope.detail : undefined;
+		throw new ApiError(resp.status, envelope?.error?.message ?? detail ?? `HTTP ${resp.status}`);
 	}
 	return data as T;
 }

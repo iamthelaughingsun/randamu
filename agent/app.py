@@ -16,18 +16,26 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import time
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from uuid import UUID
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from loguru import logger as sdk_logger
 from nanobot import Nanobot
 from nanobot.agent.tools.base import Tool, ToolResult
 from pydantic import BaseModel, Field
 
 logging.basicConfig(level=logging.INFO)
+# Nanobot's own diagnostics can contain prompts, tool inputs and provider errors.
+sdk_logger.disable("nanobot")
 log = logging.getLogger("randamu-agent")
 
 DATA_DIR = Path(os.environ.get("AGENT_DATA_DIR", "/data/agent"))
@@ -202,9 +210,9 @@ class SandboxExecTool(Tool):
                 )
                 resp.raise_for_status()
                 data = resp.json()
-        except Exception as exc:  # noqa: BLE001
-            log.exception("sandbox call failed")
-            return ToolResult.error(f"sandbox is unavailable: {exc}")
+        except (httpx.HTTPError, ValueError):
+            log.error("sandbox call failed")
+            return ToolResult.error("sandbox is unavailable")
 
         saved: list[str] = []
         for f in data.get("files") or []:
@@ -238,8 +246,12 @@ async def _get_bot(user_id: str) -> Nanobot:
         bot = _bots.get(user_id)
         if bot is None:
             ws = _workspace(user_id)
-            bot = Nanobot.from_config(config_path=CONFIG_PATH, workspace=ws)
-            bot.tool_registry.register(SandboxExecTool(ws))
+            try:
+                bot = Nanobot.from_config(config_path=CONFIG_PATH, workspace=ws)
+                bot.tool_registry.register(SandboxExecTool(ws))
+            except Exception:
+                log.error("agent initialization failed for %s", user_id)
+                raise HTTPException(status_code=502, detail="agent backend is unavailable") from None
             _bots[user_id] = bot
             _locks[user_id] = asyncio.Lock()
             log.info("agent runtime created for user %s", user_id)
@@ -252,13 +264,42 @@ def _user_id(x_user_id: str | None) -> str:
     return x_user_id.lower()
 
 
+ConversationID = Literal["main"] | UUID
+
+
 class ChatRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
-    conversation_id: str = Field(default="main", max_length=64)
+    message: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS, pattern=r"\S")
+    conversation_id: ConversationID = "main"
 
 
 class ResetRequest(BaseModel):
-    conversation_id: str = Field(default="main", max_length=64)
+    conversation_id: ConversationID = "main"
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+    # FastAPI's default validation response includes the rejected input.
+    return JSONResponse(status_code=422, content={"detail": "invalid request"})
+
+
+@contextmanager
+def _history(uid: str) -> Iterator[sqlite3.Connection]:
+    # Keep displayable turns outside the bot workspace, separate from its private
+    # context (tools, reasoning, compaction). One row commits both sides together.
+    directory = DATA_DIR / "users" / uid
+    directory.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(directory / "history.sqlite3")) as db, db:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS turns (
+                id INTEGER PRIMARY KEY,
+                conversation_id TEXT NOT NULL,
+                message TEXT NOT NULL,
+                reply TEXT NOT NULL,
+                updated_at REAL NOT NULL
+            )
+        """)
+        db.execute("CREATE INDEX IF NOT EXISTS by_conversation ON turns(conversation_id, id)")
+        yield db
 
 
 @app.on_event("startup")
@@ -281,24 +322,67 @@ async def healthz() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/agent/v1/chat")
-async def chat(req: ChatRequest, x_user_id: str | None = Header(default=None)) -> dict[str, Any]:
+@app.get("/agent/v1/conversations")
+def conversations(response: Response, x_user_id: str | None = Header(default=None)) -> dict[str, Any]:
     uid = _user_id(x_user_id)
+    response.headers["Cache-Control"] = "private, no-store"
+    with _history(uid) as db:
+        rows = db.execute("""
+            SELECT first.conversation_id, first.message, last.updated_at
+            FROM (SELECT min(id) AS first_id, max(id) AS last_id
+                  FROM turns GROUP BY conversation_id) AS bounds
+            JOIN turns AS first ON first.id = bounds.first_id
+            JOIN turns AS last ON last.id = bounds.last_id
+            ORDER BY last.updated_at DESC, last.id DESC
+        """)
+        items = []
+        for cid, message, updated_at in rows:
+            title = " ".join(message.split())
+            if len(title) > 65:
+                title = title[:64].rstrip() + "…"
+            items.append({"id": cid, "title": title, "updated_at": updated_at})
+    return {"model": LLM_MODEL, "conversations": items}
+
+
+@app.get("/agent/v1/conversations/{conversation_id}")
+def conversation(
+    conversation_id: ConversationID, response: Response, x_user_id: str | None = Header(default=None)
+) -> dict[str, Any]:
+    uid = _user_id(x_user_id)
+    response.headers["Cache-Control"] = "private, no-store"
+    with _history(uid) as db:
+        rows = db.execute(
+            "SELECT message, reply FROM turns WHERE conversation_id = ? ORDER BY id",
+            (str(conversation_id),),
+        )
+        messages = []
+        for message, reply in rows:
+            messages.append({"role": "user", "text": message})
+            messages.append({"role": "assistant", "text": reply})
+    return {"messages": messages}
+
+
+async def _run_turn(uid: str, req: ChatRequest) -> dict[str, Any]:
     bot = await _get_bot(uid)
     session_key = f"user:{uid}:{req.conversation_id}"
     started = time.monotonic()
     async with _locks[uid]:
         try:
             result = await bot.run(req.message, session_key=session_key)
-        except Exception as exc:  # noqa: BLE001
-            log.exception("agent run failed for %s", uid)
-            raise HTTPException(status_code=502, detail="agent backend is unavailable") from exc
-    if result.error or result.stop_reason == "error":
-        log.error("agent LLM request failed for %s: %s", uid, result.error)
-        raise HTTPException(status_code=502, detail="agent could not complete the request")
-    if not (result.content or "").strip():
-        log.error("agent returned empty response for %s", uid)
-        raise HTTPException(status_code=502, detail="agent returned an empty response")
+        except Exception:
+            log.error("agent run failed for %s", uid)
+            raise HTTPException(status_code=502, detail="agent backend is unavailable") from None
+        if result.error or result.stop_reason == "error":
+            log.error("agent LLM request failed for %s", uid)
+            raise HTTPException(status_code=502, detail="agent could not complete the request")
+        if not (result.content or "").strip():
+            log.error("agent returned empty response for %s", uid)
+            raise HTTPException(status_code=502, detail="agent returned an empty response")
+        with _history(uid) as db:
+            db.execute(
+                "INSERT INTO turns (conversation_id, message, reply, updated_at) VALUES (?, ?, ?, ?)",
+                (str(req.conversation_id), req.message, result.content, time.time()),
+            )
     return {
         "reply": result.content,
         "tools_used": result.tools_used,
@@ -307,16 +391,48 @@ async def chat(req: ChatRequest, x_user_id: str | None = Header(default=None)) -
     }
 
 
+@app.post("/agent/v1/chat")
+async def chat(
+    req: ChatRequest, request: Request, x_user_id: str | None = Header(default=None)
+) -> dict[str, Any]:
+    uid = _user_id(x_user_id)
+    # FastAPI has consumed the entire body. The next ASGI event is disconnect,
+    # including when the client stops a turn still queued behind the user lock.
+    disconnected = asyncio.create_task(request.receive())
+    turn = asyncio.create_task(_run_turn(uid, req))
+    try:
+        await asyncio.wait((turn, disconnected), return_when=asyncio.FIRST_COMPLETED)
+        if turn.done():
+            return turn.result()
+        raise HTTPException(status_code=499, detail="client disconnected")
+    finally:
+        disconnected.cancel()
+        turn.cancel()
+        await asyncio.gather(turn, disconnected, return_exceptions=True)
+
+
 @app.post("/agent/v1/reset")
 async def reset(req: ResetRequest, x_user_id: str | None = Header(default=None)) -> dict[str, bool]:
     uid = _user_id(x_user_id)
     bot = await _get_bot(uid)
     async with _locks[uid]:
-        await bot.sessions.clear(f"user:{uid}:{req.conversation_id}")
+        try:
+            await bot.sessions.clear(f"user:{uid}:{req.conversation_id}")
+        except Exception:
+            log.error("agent session reset failed for %s", uid)
+            raise HTTPException(status_code=502, detail="agent backend is unavailable") from None
+        with _history(uid) as db:
+            db.execute("DELETE FROM turns WHERE conversation_id = ?", (str(req.conversation_id),))
     return {"ok": True}
 
 
 INTERNAL_DIRS = {"memory", "skills", ".git", ".nanobot", "sessions", "__pycache__", "node_modules"}
+
+
+def _internal_file(rel: Path) -> bool:
+    return rel.as_posix() == "AGENTS.md" or any(
+        part in INTERNAL_DIRS or part.startswith(".") for part in rel.parts
+    )
 
 
 @app.get("/agent/v1/files")
@@ -328,9 +444,7 @@ async def list_files(x_user_id: str | None = Header(default=None)) -> list[dict[
         if not path.is_file():
             continue
         rel = path.relative_to(ws)
-        if any(part in INTERNAL_DIRS or part.startswith(".") for part in rel.parts):
-            continue
-        if rel.as_posix() == "AGENTS.md":
+        if _internal_file(rel):
             continue
         stat = path.stat()
         items.append({"path": rel.as_posix(), "size": stat.st_size, "mtime": int(stat.st_mtime)})
@@ -348,6 +462,6 @@ async def download_file(path: str, x_user_id: str | None = Header(default=None))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="invalid path") from exc
     target = (ws / safe).resolve()
-    if not str(target).startswith(str(ws) + os.sep) or not target.is_file():
+    if not target.is_relative_to(ws) or _internal_file(target.relative_to(ws)) or not target.is_file():
         raise HTTPException(status_code=404, detail="file not found")
     return FileResponse(target, filename=target.name)

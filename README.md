@@ -33,7 +33,7 @@
 
 | Хост | Что отдаёт |
 |---|---|
-| `randamu.crssr.ru` | сайт-визитка |
+| `randamu.crssr.ru` | веб-клиент randamu (+ `/app/v1` и `/agent/v1` same-origin) |
 | `api.randamu.crssr.ru` | стандартное API (прокси Gemini/OpenAI) |
 | `api.admin.randamu.crssr.ru` | админское API (`/admin/v1/*`) |
 | `admin.randamu.crssr.ru` | Telegram-миниапп админки (+ `/admin/v1` same-origin) |
@@ -100,8 +100,16 @@ randamu запоминает, сколько токенов он отдал за
 
 ## ИИ-агент
 
-В юзер-миниаппе три вкладки: **Агент**, **Сдать ключ**, **Мой API**. Агент доступен только
-тем, кто сдал хотя бы один активный ключ (premium/admin — всегда).
+В браузере и Telegram открывается один и тот же чат. Гость может составить запрос,
+выбрать тему и посмотреть условия доступа. Для отправки нужно войти через Telegram
+и добавить активный ключ в **Пул ключей** (premium/admin — без ключа).
+В **Мой API** можно выпустить клиентский ключ `rnd_…` и скопировать пример запроса.
+
+**Новый чат** (`Alt+N`) начинает отдельный диалог. История сохраняется на сервере,
+`Ctrl+K` ищет по названиям, `/` переводит фокус в редактор. `Shift+Enter` переносит строку.
+Скрепка вставляет в запрос текст из UTF-8-файла, общий лимит — 8 000 символов.
+**Мои файлы** содержит результаты работы агента во всех диалогах пользователя.
+Удаление чата очищает его контекст и историю, но не удаляет файлы.
 
 - `agent/` — Python-сервис на [nanobot](https://github.com/HKUDS/nanobot) SDK: на каждого
   пользователя свой `Nanobot` и свой workspace `/data/agent/users/<user_id>/workspace`
@@ -340,10 +348,10 @@ make test-integration  # e2e-тесты против реальной БД (TEST
 make vet            # go vet
 ```
 
-Фронтенды — React + TypeScript + Vite + [Skeleton](https://www.skeleton.dev/) в `web/`:
-`index.html` (сайт), `admin.html` (админка), `app.html` (миниапп пользователя); сборка
+Фронтенды — React + TypeScript + Vite в `web/`: `index.html` (веб-клиент),
+`admin.html` (админка на Skeleton), `app.html` (миниапп пользователя). Сборка
 кладётся в `internal/webui/dist` и встраивается в бинарник. Для разработки:
-`cd web && npm run dev` (проксирует `/admin/v1` и `/app/v1` на `localhost:8080`).
+`cd web && npm ci && npm run dev` (проксирует `/admin/v1`, `/app/v1` и `/agent/v1` на `localhost:8080`).
 
 Подборка бесплатных провайдеров инференса с суточными лимитами:
 [docs/free-inference-providers.md](docs/free-inference-providers.md).
