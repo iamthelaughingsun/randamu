@@ -369,14 +369,14 @@ export default function AIChat({
                     {isLast && waiting ? <Thinking /> : null}
                     {isLast && status === "error" ? (
                       <p className="flex items-center gap-2 text-[13px] text-rose-600 dark:text-rose-400">
-                        Something went wrong.
+                        Что-то пошло не так.
                         {lastReply && retry ? (
                           <button
                             className="rounded-full px-2 py-0.5 font-medium underline-offset-2 outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-rose-500/40"
                             onClick={() => retry(lastReply.id)}
                             type="button"
                           >
-                            Retry
+                            Повторить
                           </button>
                         ) : null}
                       </p>
@@ -602,7 +602,7 @@ function Actions({
       )}
     >
       <button
-        aria-label={copied ? "Copied" : "Copy reply"}
+        aria-label={copied ? "Скопировано" : "Копировать ответ"}
         className={iconButton}
         onClick={() => {
           navigator.clipboard?.writeText(text).then(
@@ -625,7 +625,7 @@ function Actions({
         <Tip>Copy</Tip>
       </button>
       <button
-        aria-label="Good reply"
+        aria-label="Хороший ответ"
         aria-pressed={rating === "up"}
         className={cn(
           iconButton,
@@ -635,10 +635,10 @@ function Actions({
         type="button"
       >
         <ThumbUp filled={rating === "up"} />
-        <Tip>Good reply</Tip>
+        <Tip>Хороший ответ</Tip>
       </button>
       <button
-        aria-label="Bad reply"
+        aria-label="Плохой ответ"
         aria-pressed={rating === "down"}
         className={cn(
           iconButton,
@@ -648,17 +648,17 @@ function Actions({
         type="button"
       >
         <ThumbDown filled={rating === "down"} />
-        <Tip>Bad reply</Tip>
+        <Tip>Плохой ответ</Tip>
       </button>
       <button
-        aria-label="Retry"
+        aria-label="Повторить"
         className={iconButton}
         disabled={!onRetry}
         onClick={() => onRetry?.(id)}
         type="button"
       >
         <RotateCcw className="size-3.5" />
-        <Tip>Retry</Tip>
+        <Tip>Повторить</Tip>
       </button>
       <AnimatePresence>
         {copied ? (
@@ -669,7 +669,7 @@ function Actions({
             initial={{ opacity: 0, filter: "blur(2px)" }}
             transition={{ duration: 0.18 }}
           >
-            Copied
+            Скопировано
           </motion.span>
         ) : null}
       </AnimatePresence>
@@ -715,7 +715,7 @@ function Thinking() {
   return (
     <motion.div
       animate={{ opacity: 1 }}
-      aria-label="Thinking"
+      aria-label="Думает"
       className="flex h-7 items-center gap-2"
       initial={{ opacity: 0 }}
       role="status"
@@ -732,7 +732,7 @@ function Thinking() {
           }}
         />
       </span>
-      <Shimmer>Thinking</Shimmer>
+      <Shimmer>Думает…</Shimmer>
     </motion.div>
   );
 }
