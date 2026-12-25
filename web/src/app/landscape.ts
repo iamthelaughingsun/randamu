@@ -214,10 +214,10 @@ export function paint(canvas: HTMLCanvasElement, theme: Theme, width: number) {
 			if (rand(9) === 0) rect(x, y - stalk - rand(10), 1, 1, p.window);
 		}
 	}
-	// Stepped stone plinth beneath the floating sprite.
-	for (let i = -29; i < 29; i++) {
+	// A level patch of ground for the camp with two stepped edges.
+	for (let i = -54; i < 54; i++) {
 		const x = Math.floor(w / 2) + i;
-		const y = 120 + Math.floor(Math.abs(i) / 18) * 2 + Math.floor(Math.abs(i) / 24) * 2;
+		const y = 121 + Math.max(0, Math.floor((Math.abs(i) - 36) / 6));
 		rect(x, y, 1, 13, p.land[3]);
 		rect(x, y, 1, 3 + rand(3), p.land[1]);
 		rect(x, y, 1, rand(3) + 1, p.grass[0]);

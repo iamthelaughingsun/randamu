@@ -115,8 +115,16 @@ func (s *Store) CreateUpstreamKey(ctx context.Context, providerID uuid.UUID, own
 	k := domain.UpstreamKey{ID: uuid.New(), ProviderID: providerID, OwnerUserID: owner,
 		Label: label, Fingerprint: fingerprint, DailyTokens: dailyTokens}
 	err := s.pool.QueryRow(ctx,
-		`INSERT INTO upstream_keys (id, provider_id, owner_user_id, label, key_ciphertext, key_fingerprint, daily_tokens, contributor_email)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, '')) RETURNING `+upstreamKeyColumns,
+		`WITH added AS (
+		   INSERT INTO upstream_keys (id, provider_id, owner_user_id, label, key_ciphertext, key_fingerprint, daily_tokens, contributor_email)
+		   VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, '')) RETURNING `+upstreamKeyColumns+`
+		 ), credited AS (
+		   INSERT INTO character_credits (user_id, token)
+		   SELECT owner_user_id, character_credit(owner_user_id, key_fingerprint)
+		   FROM added WHERE owner_user_id IS NOT NULL
+		   ON CONFLICT DO NOTHING
+		 )
+		 SELECT `+upstreamKeyColumns+` FROM added`,
 		k.ID, k.ProviderID, k.OwnerUserID, k.Label, ciphertext, k.Fingerprint, k.DailyTokens, email,
 	).Scan(&k.ID, &k.ProviderID, &k.OwnerUserID, &k.Label, &k.Fingerprint, &k.Status,
 		&k.CooldownUntil, &k.LastUsedAt, &k.LastError, &k.ConsecutiveFailures,
@@ -176,20 +184,22 @@ func (s *Store) ListUpstreamKeyExport(ctx context.Context, providerID *uuid.UUID
 }
 
 // ListUserUpstreamKeys returns the keys contributed by one user.
-func (s *Store) ListUserUpstreamKeys(ctx context.Context, userID uuid.UUID) ([]domain.UpstreamKey, error) {
+func (s *Store) ListUserUpstreamKeys(ctx context.Context, userID uuid.UUID) ([]domain.UserUpstreamKey, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT `+upstreamKeyColumns+` FROM upstream_keys
+		`SELECT `+upstreamKeyColumns+`, COALESCE(contributor_email, '') FROM upstream_keys
 		 WHERE owner_user_id = $1 ORDER BY created_at DESC`, userID)
 	if err != nil {
 		return nil, mapError(err)
 	}
 	defer rows.Close()
 
-	keys := make([]domain.UpstreamKey, 0)
+	keys := make([]domain.UserUpstreamKey, 0)
 	for rows.Next() {
-		k, err := scanUpstreamKey(rows)
-		if err != nil {
-			return nil, err
+		var k domain.UserUpstreamKey
+		if err := rows.Scan(&k.ID, &k.ProviderID, &k.OwnerUserID, &k.Label, &k.Fingerprint,
+			&k.Status, &k.CooldownUntil, &k.LastUsedAt, &k.LastError, &k.ConsecutiveFailures,
+			&k.TotalRequests, &k.DailyTokens, &k.CreatedAt, &k.Email); err != nil {
+			return nil, mapError(err)
 		}
 		keys = append(keys, k)
 	}

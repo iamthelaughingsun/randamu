@@ -25,9 +25,7 @@
 	--mint: #83e6ba;
 	--gold: #ffcd8b;
 	--rose: #ff92a7;
-	--sprite-outline: #211935;
 	--sprite-light: #eadbff;
-	--sprite-shade: #7960c8;
 }
 [data-world="forest"] {
 	--bg: #0b181e;
@@ -40,9 +38,7 @@
 	--accent: #75e0bd;
 	--shadow: #358777;
 	--ink: #092621;
-	--sprite-outline: #142a33;
 	--sprite-light: #d3ffe2;
-	--sprite-shade: #34a097;
 }
 [data-world="ember"] {
 	--bg: #1c131c;
@@ -55,9 +51,7 @@
 	--accent: #ffb677;
 	--shadow: #bc614f;
 	--ink: #351922;
-	--sprite-outline: #361933;
 	--sprite-light: #fff1bd;
-	--sprite-shade: #dc6c64;
 }
 * { box-sizing: border-box; scrollbar-color: var(--line) transparent; scrollbar-width: thin; }
 [hidden] { display: none !important; }
@@ -128,7 +122,6 @@ kbd { display: inline-flex; align-items: center; padding: 2px 5px; font-size: 11
 .brand-row, .brand { display: flex; align-items: center; }
 .brand-row { flex-shrink: 0; height: var(--bar); justify-content: space-between; padding: 0 5px; }
 .brand { gap: 9px; font: 700 29px/1 var(--pixel); letter-spacing: -.8px; }
-.brand .mascot { transform: translateY(1px); }
 .new-chat { margin: 18px 1px 21px; justify-content: start; padding: 10px 13px; gap: 11px; }
 .new-chat svg { stroke-width: 2.4; }
 .new-chat kbd { border-color: #27174735; margin-left: auto; font-size: 10px; }
@@ -192,9 +185,12 @@ dialog::backdrop { background: #070611a6; }
 .account-info small { display: block; font: 12px var(--mono); color: var(--accent); }
 
 @keyframes blink { 0%, 88%, 95%, 100% { transform: scaleY(1); } 91% { transform: scaleY(.1); } }
-.blinking { transform-origin: 50% 52%; animation: blink 4.5s steps(2) infinite; }
+.hero-eye { transform-origin: 19px 16px; animation: blink 4.5s steps(2) infinite; }
+.hero-sprite.seated .hero-torso { animation: breathe 3.3s steps(2) infinite; }
+@keyframes breathe { 0%, 80%, 100% { transform: translateY(0); } 36% { transform: translateY(1px); } }
+.hero-sprite .aura { animation: sparkle 2.5s steps(4) infinite; }
 @keyframes bob { 0%, 100% { translate: 0 -3px; } 50% { translate: 0 3px; } }
-.mascot-busy { animation: bob .8s steps(4) infinite; }
+.waiting .hero-sprite { animation: bob .8s steps(4) infinite; }
 .desktop.still *, .desktop.still *::before, .desktop.still *::after { animation: none !important; transition: none !important; }
 @media (prefers-reduced-motion: reduce) {
 	*, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }

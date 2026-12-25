@@ -4,7 +4,9 @@ import { Contribution, MyAPI } from "./AccountPanels";
 import Agent from "./Agent";
 import Files from "./Files";
 import { themes, type Theme } from "./landscape";
-import Mascot from "./Mascot";
+import { starter } from "./hero";
+import { Avatar, HeroContext } from "./HeroState";
+import HeroEditor from "./HeroEditor";
 import Pixel from "./Pixel";
 import { Login, useSession } from "./Session";
 import { useChats, type Conversation } from "./useChats";
@@ -13,10 +15,11 @@ import { Clock, Modal, ThemeMenu } from "./Windows";
 const sections = {
 	chat: { icon: "chat", title: "Новый чат" },
 	files: { icon: "folder", title: "Мои файлы" },
+	hero: { icon: "sword", title: "Персонаж" },
 	pool: { icon: "key", title: "Пул ключей" },
 	api: { icon: "terminal", title: "Мой API" },
 } as const;
-const pages = ["files", "pool", "api"] as const;
+const pages = ["files", "hero", "pool", "api"] as const;
 type Page = keyof typeof sections;
 const compact = matchMedia("(max-width: 800px)");
 
@@ -133,11 +136,16 @@ export default function App() {
 	const rank = ent?.rank === "user" ? "Участник" : ent?.rank;
 	const name = account?.user.name || "Аккаунт";
 
-	return <div className={`desktop${still ? " still" : ""}`} data-world={theme}>
+	const level = account?.user.hero_level ?? 1;
+	const saved = account ? account.user.character : session.guestHero;
+	return <HeroContext.Provider value={{
+		hero: saved ?? session.guestHero ?? starter, level, created: !!saved, open: () => go("hero"),
+	}}>
+	<div className={`desktop${still ? " still" : ""}`} data-world={theme}>
 		{drawer && <button className="shade" aria-label="Закрыть меню" tabIndex={-1} onClick={() => setDrawer(false)} />}
 		{sidebar && <aside className="sidebar" aria-label="Боковое меню">
 			<div className="brand-row">
-				<button className="brand" onClick={() => go("chat")}><Mascot size={36} />randamu</button>
+				<button className="brand" onClick={() => go("chat")}><Pixel name="sword" size={31} />randamu</button>
 				{mobile && <button ref={closeDrawer} className="icon-button" aria-label="Свернуть меню" onClick={() => setDrawer(false)}><X size={20} /></button>}
 			</div>
 			<button className="new-chat primary" disabled={sending} onClick={() => openThread("")}><Plus size={19} />Новый чат<kbd className="desktop-only">Alt N</kbd></button>
@@ -145,6 +153,7 @@ export default function App() {
 				<button className="item" onClick={openSearch}><Pixel name="search" />Поиск чатов<kbd className="desktop-only">Ctrl K</kbd></button>
 				{pages.map(key => <button key={key} className={`item${key === page ? " current" : ""}`} aria-current={page === key ? "page" : undefined} onClick={() => go(key)}>
 					<Pixel name={sections[key].icon} />{sections[key].title}
+					{key === "hero" && <span className="count">Ур. {level}</span>}
 					{key === "files" && chats.files.length > 0 && <span className="count">{chats.files.length}</span>}
 				</button>)}
 			</nav>
@@ -171,7 +180,7 @@ export default function App() {
 				</button>}
 				<button className="item" onClick={() => setModal("settings")}><Settings2 size={19} />Настройки</button>
 				<button className="profile" onClick={() => account ? setModal("profile") : setShowLogin(true)}>
-					<span className="portrait"><Pixel name="guest" size={32} /></span>
+					<span className="portrait"><Avatar size={36} /></span>
 					<div><strong className="truncate">{account ? name : session.busy ? "Входим…" : "Гость"}</strong><small>{account ? rank : "Войти через Telegram"}</small></div>
 					<ChevronRight size={17} className="muted" />
 				</button>
@@ -190,14 +199,18 @@ export default function App() {
 				{page === "chat" && thread.id && <button className="icon-button" aria-label="Начать новый диалог" disabled={sending} onClick={() => openThread("")}><Plus size={19} /></button>}
 				<ThemeMenu theme={theme} choose={setTheme} />
 				{mobile && page === "chat" && !thread.id && <button className="portrait mobile-account" aria-label={account ? "Профиль" : "Войти через Telegram"} onClick={() => account ? setModal("profile") : setShowLogin(true)}>
-					<Pixel name="guest" size={26} />
+					<Avatar size={28} />
 				</button>}
 				<span className="bar-line" /><Clock />
 			</header>
 			<Agent key={editorKey} visible={page === "chat"} theme={theme} editor={editor} thread={thread} model={chats.model}
 				files={chats.files} openFiles={() => go("files")} enter={sendOnEnter} locked={!!account && !allowed}
 				unlock={allowed ? undefined : requireAccess} reload={() => void chats.open(thread.id)} send={chats.send} stop={chats.stop} />
-			{(page === "files" && !allowed || page !== "chat" && !account) && <div className="panel-scroll">
+			{page === "hero" && <div className="panel-scroll character-page">
+				<HeroEditor key={account?.user.id ?? "guest"} theme={theme} guest={!account}
+					save={session.saveHero} contribute={requireAccess} close={() => go("chat")} />
+			</div>}
+			{(page === "files" && !allowed || page !== "chat" && page !== "hero" && !account) && <div className="panel-scroll">
 				<Access page={page} authenticated={!!account} proceed={requireAccess} />
 			</div>}
 			{accountProps && <>
@@ -232,7 +245,8 @@ export default function App() {
 				</>}
 				{modal === "profile" && <>
 					<h2>Профиль</h2>
-					<div className="account-info"><Pixel name="guest" size={48} /><div className="truncate">{name}<small>{rank}</small></div></div>
+					<div className="account-info"><Avatar size={48} /><div className="truncate">{name}<small>{rank}</small></div></div>
+					<button className="item" onClick={() => go("hero")}><Pixel name="sword" />Изменить героя</button>
 					<button className="secondary" onClick={() => { setModal(null); void session.login(); }}>Обновить вход</button>
 					<button className="item" onClick={() => { session.logout(); setEditorKey(key => key + 1); go("chat"); }}><LogOut size={18} />Выйти из аккаунта</button>
 				</>}
@@ -249,12 +263,13 @@ export default function App() {
 				</>}
 			</div>
 		</Modal>}
-	</div>;
+	</div>
+	</HeroContext.Provider>;
 }
 
 function Access({ page, authenticated, proceed }: { page: Page; authenticated: boolean; proceed: () => void }) {
 	return <div className={`info-box dialog-body${page === "api" ? " wide" : ""}`}>
-		{page === "files" ? <Mascot size={58} /> : <Pixel name={sections[page].icon} size={44} />}
+		{page === "files" ? <Avatar size={58} /> : <Pixel name={sections[page].icon} size={44} />}
 		<h2>{sections[page].title}</h2>
 		{page === "files" && <p>Здесь можно скачать документы, таблицы и архивы, которые создаёт агент. Файлы доступны во всех ваших чатах.</p>}
 		{page === "pool" && <p>Добавьте API-ключ провайдера и получите доступ к чату и API. Вам остаётся 70% суточного лимита, а 30% получает сообщество. Участники с рангом premium и администраторы пользуются агентом без ключа.</p>}

@@ -43,10 +43,11 @@ const sprites = {
 		<path fill="#33655a" d="M2 6h3v3H2zM6 6h3v3H6zM10 6h4v3h-4zM2 10h3v3H2zM6 10h3v3H6zM10 10h4v3h-4z" />
 		<path fill="#d6ffe0" d="M2 3h12v1H2z" />
 	</>,
-	guest: <>
-		<path fill="#786ea4" d="M4 2h2V1h4v1h2v2h1v5h-2v2h2v1h1v1h1v3H1v-3h1v-1h1v-1h2V9H3V4h1z" />
-		<path fill="#cfc5fc" d="M5 2h6v2h1v4h-1v1h-1v1H6V9H5V8H4V4h1zM4 12h2v1h4v-1h2v1h1v1h1v2H2v-2h1v-1h1z" />
-		<path fill="#40365c" d="M5 5h6v3H5z"/><path fill="#9be1ec" d="M6 5h1v2H6zM9 5h1v2H9z"/>
+	sword: <>
+		<path fill="#8f80e2" d="M4 10V9H5V8H6V7H7V6H8V5H9V4H10V3H11V2H15V6H14V7H13V8H12V9H11V10H10V11H9V12H7V13H6V14H5V15H1V13H2V12H3V11H4Z"/>
+		<path fill="#d0bcff" d="M5 10V9H6V8H7V7H8V6H9V5H10V4H11V3H12V2H15V4H14V5H13V6H12V7H11V8H10V9H9V10H8V11H6V10Z"/>
+		<path fill="#fff3ff" d="M6 9V8H7V7H8V6H9V5H10V4H11V3H12V2H14V3H13V4H12V5H11V6H10V7H9V8H8V9Z"/>
+		<path fill="#ffcb71" d="M2 7H4V8H5V9H6V10H7V11H8V12H9V14H7V13H6V12H5V11H4V10H3V9H2ZM1 13H3V15H1Z"/>
 	</>,
 	bolt: <path fill="currentColor" d="M8 1h5v2h-2v2h-1v2h3v2h-2v2H9v2H7v2H5v-3h1V9H3V7h1V5h2V3h2z"/>,
 	star: <path fill="currentColor" d="M7 1h2v4h2v2h4v2h-4v2H9v4H7v-4H5V9H1V7h4V5h2z"/>,

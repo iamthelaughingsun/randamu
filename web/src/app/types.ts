@@ -1,4 +1,8 @@
+import type { Hero } from "./hero";
+
 export interface User {
+	character: Hero | null;
+	hero_level: number;
 	id: string;
 	email: string;
 	name: string;
@@ -36,6 +40,7 @@ export interface UpstreamKey {
 	provider_id: string;
 	provider_name: string;
 	provider_kind: string;
+	email?: string;
 	label: string;
 	fingerprint: string;
 	status: "active" | "disabled" | "invalid";

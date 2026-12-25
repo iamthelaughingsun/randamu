@@ -4,7 +4,7 @@ import {
 	MessageSquare, Plus, RotateCw, Sparkles, Terminal, Trash2, Upload,
 } from "lucide-react";
 import { api, ApiError } from "./api";
-import Mascot from "./Mascot";
+import { Avatar, Reward, useHero } from "./HeroState";
 import type { ClientKey, Entitlement, Provider, UpstreamKey } from "./types";
 import "./account.css";
 
@@ -144,7 +144,7 @@ function Quota({ entitlement }: Pick<AccountProps, "entitlement">) {
 	if (unlimited || !contributed_keys) {
 		return (
 			<section className="ac-card ac-intro">
-				<Mascot size={64} mood={unlimited ? "happy" : "idle"} />
+				<Avatar size={64} portrait={false} />
 				<div>
 					<h3>{unlimited ? "Безлимитный доступ" : "Откройте чат и API"}</h3>
 					<p>{unlimited ? "У вас нет суточного лимита токенов. Вы можете поделиться ключом с сообществом." : `Добавьте ключ провайдера. ${share}`}</p>
@@ -175,6 +175,8 @@ function Quota({ entitlement }: Pick<AccountProps, "entitlement">) {
 export function Contribution({ entitlement, providers, upstreamKeys, reload, openChat }: AccountProps) {
 	const [providerId, setProviderId] = useState("");
 	const [addedId, setAddedId] = useState("");
+	const { level } = useHero();
+	const [previous, setPrevious] = useState(level);
 	const provider = providers.find(p => p.id === providerId);
 	const step = addedId ? 3 : provider ? 2 : 1;
 	const actions = useKeyActions(reload);
@@ -197,6 +199,7 @@ export function Contribution({ entitlement, providers, upstreamKeys, reload, ope
 				body: JSON.stringify({ provider_id: providerId, ...Object.fromEntries(fields) }),
 			});
 			setProviderId("");
+			setPrevious(level);
 			setAddedId(created.id);
 		});
 	}
@@ -252,7 +255,7 @@ export function Contribution({ entitlement, providers, upstreamKeys, reload, ope
 								<label>Электронная почта у провайдера
 									<input type="email" name="email" autoComplete="email" placeholder="you@example.com" required maxLength={254} disabled={busy} />
 								</label>
-								<label>Название (необязательно)
+								<label>Описание (необязательно)
 									<input name="label" placeholder="Например, личный" maxLength={100} disabled={busy} />
 								</label>
 							</div>
@@ -264,7 +267,7 @@ export function Contribution({ entitlement, providers, upstreamKeys, reload, ope
 					)}
 					{step === 3 && (
 						<div className="ac-success">
-							<Mascot size={76} mood="happy" />
+							<Reward previous={previous} />
 							<h3>Ключ добавлен в общий пул</h3>
 							<p>Спасибо за ваш вклад!</p>
 							<div className="ac-row">
@@ -284,7 +287,11 @@ export function Contribution({ entitlement, providers, upstreamKeys, reload, ope
 					<ul>
 						{upstreamKeys.map(k => (
 							<li key={k.id}>
-								<KeyIdentity name={k.label ? `${k.provider_name} · ${k.label}` : k.provider_name} prefix={k.fingerprint.slice(0, 12)} status={k.status} />
+								<KeyIdentity name={k.provider_name} prefix={k.fingerprint.slice(0, 12)} status={k.status} />
+								<dl className="ac-key-details">
+									<dt>Почта</dt><dd>{k.email || "Не указана"}</dd>
+									{k.label && <><dt>Описание</dt><dd>{k.label}</dd></>}
+								</dl>
 								<div className="ac-row ac-between">
 									<span className="ac-mono">Сегодня: {fmt(k.tokens_today)} / {k.capacity_today ? fmt(k.capacity_today) : "∞"} токенов</span>
 									<RemoveKey upstream id={k.id} actions={actions} onRemoved={() => { if (addedId === k.id) setAddedId(""); }} />

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, clearToken, getToken, saveToken } from "./api";
 import { getTelegramWebApp } from "./telegram";
 import type { ClientKey, Entitlement, Provider, UpstreamKey, User } from "./types";
-import Mascot from "./Mascot";
+import { Avatar } from "./HeroState";
+import { classes, type Hero } from "./hero";
 
 type Account = {
 	user: User;
@@ -118,7 +119,32 @@ export function useSession() {
 		setError("");
 	}
 
-	return { account, busy, error, reload, refreshQuota, login, logout, showLogin, setShowLogin };
+	const [guestHero, setGuestHero] = useState<Hero | null>(() => {
+		const raw = localStorage.getItem("randamu:guest-hero");
+		if (!raw) return null;
+		try {
+			const hero: Hero = JSON.parse(raw);
+			return typeof hero?.name === "string" && Object.hasOwn(classes, hero.class) ? hero : null;
+		} catch {
+			return null;
+		}
+	});
+
+	async function saveHero(hero: Hero) {
+		if (!account) {
+			localStorage.setItem("randamu:guest-hero", JSON.stringify(hero));
+			setGuestHero(hero);
+			return;
+		}
+		const token = getToken();
+		const result = await api<Pick<User, "character" | "hero_level">>("/character", {
+			method: "PUT", body: JSON.stringify(hero),
+		});
+		if (token === getToken()) setAccount(old => old && old.user.id === account.user.id
+			? { ...old, user: { ...old.user, ...result } } : old);
+	}
+
+	return { account, busy, error, reload, refreshQuota, login, logout, showLogin, setShowLogin, guestHero, saveHero };
 }
 
 interface LoginProps {
@@ -170,7 +196,7 @@ export function Login({ login, busy, error }: LoginProps) {
 	}, [busy, login, retry]);
 
 	return <div className="dialog-body login">
-		<Mascot size={80} mood={busy ? "busy" : error ? "error" : "idle"} />
+		<Avatar size={80} portrait={false} />
 		<h2>Вход в randamu</h2>
 		<p>Войдите через Telegram, чтобы отправлять сообщения, сохранять чаты и работать с файлами.</p>
 		{error && <p role="alert">{error}</p>}

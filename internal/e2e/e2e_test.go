@@ -878,6 +878,41 @@ func testUserMiniApp(t *testing.T, dbPool *pgxpool.Pool) {
 
 	// Another Telegram user cannot see or revoke someone else's key.
 	strangerToken, _ := login(777002, "Stranger")
+	const hero = `{"name":"  Искра  ","class":"mage","skin":0,"hair":5,"hair_color":7,"outfit":2,"eyes":1}`
+	if status, _ := call(http.MethodPut, "/app/v1/character", "", hero); status != http.StatusUnauthorized {
+		t.Fatalf("anonymous character edit: %d", status)
+	}
+	for _, invalid := range []string{
+		strings.Replace(hero, `"skin":0`, `"skin":6`, 1),
+		strings.Replace(hero, `"eyes":1`, `"eyes":null`, 1),
+		strings.Replace(hero, `"hair":5,`, "", 1),
+		strings.Replace(hero, "mage", "admin", 1),
+		strings.Replace(hero, "Искра", "", 1),
+		strings.Replace(hero, "Искра", strings.Repeat("я", 25), 1),
+		strings.Replace(hero, "}", `,"hero_level":99}`, 1),
+	} {
+		if status, _ := call(http.MethodPut, "/app/v1/character", ownerToken, invalid); status != http.StatusBadRequest {
+			t.Fatalf("invalid character %s: %d", invalid, status)
+		}
+	}
+	if status, body := call(http.MethodPut, "/app/v1/character", ownerToken, hero); status != http.StatusOK {
+		t.Fatalf("save hero: %d %s", status, body)
+	}
+	relogin, _ := login(777001, "Owner")
+	for _, token := range []string{relogin, strangerToken} {
+		status, body := call(http.MethodGet, "/app/v1/me", token, "")
+		var profile domain.CharacterProfile
+		if status != http.StatusOK || json.Unmarshal(body, &profile) != nil || profile.HeroLevel != 1 {
+			t.Fatalf("read character: %d %s", status, body)
+		}
+		if token == strangerToken {
+			if profile.Character != nil {
+				t.Fatal("foreign character visible")
+			}
+		} else if c := profile.Character; c == nil || c.Name != "Искра" || c.Class != "mage" || c.Skin == nil || *c.Skin != 0 || c.HairColor == nil || *c.HairColor != 7 {
+			t.Fatalf("saved character lost: %s", body)
+		}
+	}
 	if status, _ := call(http.MethodDelete, "/app/v1/client-keys/"+created.ID, strangerToken, ""); status != http.StatusNotFound {
 		t.Fatalf("foreign revoke: status %d", status)
 	}
@@ -977,6 +1012,14 @@ func testContributions(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 		t.Fatal(err)
 	}
 	userToken := login.Token
+	checkLevel := func(want int) {
+		t.Helper()
+		status, data := userCall(http.MethodGet, "/app/v1/me", userToken, "")
+		var profile domain.CharacterProfile
+		if status != http.StatusOK || json.Unmarshal(data, &profile) != nil || profile.HeroLevel != want {
+			t.Fatalf("want hero level %d: %d %s", want, status, data)
+		}
+	}
 
 	status, body = userCall(http.MethodGet, "/app/v1/providers", userToken, "")
 	if status != http.StatusOK || !strings.Contains(string(body), `"name":"groq"`) ||
@@ -990,6 +1033,7 @@ func testContributions(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 	if status != http.StatusBadRequest || !strings.Contains(string(body), "key check failed") {
 		t.Fatalf("bad key: status %d, body %s", status, body)
 	}
+	checkLevel(1)
 
 	status, body = userCall(http.MethodPost, "/app/v1/upstream-keys", userToken,
 		fmt.Sprintf(`{"provider_id":%q,"api_key":"good-key","label":"my groq","email":" user@example.com "}`, provider.ID))
@@ -1011,10 +1055,32 @@ func testContributions(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 	if strings.Contains(string(body), "user@example.com") || strings.Contains(string(body), "good-key") {
 		t.Fatal("contribution response exposed email or key")
 	}
+	status, body = userCall(http.MethodGet, "/app/v1/upstream-keys", userToken, "")
+	var own []userapi.UpstreamKeyView
+	if status != http.StatusOK || json.Unmarshal(body, &own) != nil || len(own) != 1 ||
+		own[0].ID != contributed.ID || own[0].Email != "user@example.com" || own[0].Label != "my groq" ||
+		strings.Contains(string(body), "good-key") {
+		t.Fatalf("own key metadata: %d %s", status, body)
+	}
+	otherInit := signedInitDataE2E(t, botToken, tgauth.User{ID: 888002, FirstName: "Other"}, time.Now().Unix())
+	status, body = userCall(http.MethodPost, "/app/v1/auth/telegram", "", fmt.Sprintf(`{"init_data":%q}`, otherInit))
+	var other struct {
+		Token string `json:"token"`
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &other) != nil || other.Token == "" {
+		t.Fatal("second contributor login failed")
+	}
+	if status, data := userCall(http.MethodGet, "/app/v1/upstream-keys", other.Token, ""); status != http.StatusOK || strings.TrimSpace(string(data)) != "[]" {
+		t.Fatal("another user can see foreign keys")
+	}
+	if status, data := adminCall(t, adminSrv, http.MethodGet, "/admin/v1/upstream-keys", ""); status != http.StatusOK || strings.Contains(string(data), "user@example.com") {
+		t.Fatal("pooled key listing must not expose contributor email")
+	}
 	if status, _ := userCall(http.MethodPost, "/app/v1/upstream-keys", userToken,
 		fmt.Sprintf(`{"provider_id":%q,"api_key":"good-key","label":"dup","email":"user@example.com"}`, provider.ID)); status != http.StatusConflict {
 		t.Fatalf("duplicate key: status %d", status)
 	}
+	checkLevel(2)
 
 	entitlement := func() domain.Entitlement {
 		status, body := userCall(http.MethodGet, "/app/v1/entitlement", userToken, "")
@@ -1075,6 +1141,7 @@ func testContributions(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 	if e := entitlement(); !e.Unlimited || e.Rank != domain.RankPremium {
 		t.Fatalf("premium entitlement = %+v", e)
 	}
+	checkLevel(2)
 	proxyURL, shutdown = newProxyServer(t, dbPool, box)
 	if status, body := proxyCall(t, proxyURL, http.MethodPost, "/openai/groq/chat/completions", clientKey.Key, `{"messages":[]}`); status != http.StatusOK {
 		t.Fatalf("premium request: status %d, body %s", status, body)
@@ -1109,6 +1176,20 @@ func testContributions(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 	pstatus, pbody = proxyCall(t, proxyURL, http.MethodPost, "/openai/groq/chat/completions", clientKey.Key, `{"messages":[]}`)
 	if pstatus != http.StatusTooManyRequests || !strings.Contains(pbody, "no contributed keys") {
 		t.Fatalf("no keys: status %d, body %s", pstatus, pbody)
+	}
+	checkLevel(2)
+	if status, body := userCall(http.MethodPost, "/app/v1/upstream-keys", userToken,
+		fmt.Sprintf(`{"provider_id":%q,"api_key":"good-key","email":"user@example.com"}`, provider.ID)); status != http.StatusCreated {
+		t.Fatalf("resubmit: %d %s", status, body)
+	}
+	checkLevel(2)
+	if _, err := dbPool.Exec(context.Background(), `UPDATE upstream_keys SET contributor_email = NULL WHERE owner_user_id = $1`, login.User.ID); err != nil {
+		t.Fatal(err)
+	}
+	status, body = userCall(http.MethodGet, "/app/v1/upstream-keys", userToken, "")
+	var legacy []userapi.UpstreamKeyView
+	if status != http.StatusOK || json.Unmarshal(body, &legacy) != nil || len(legacy) != 1 || legacy[0].Email != "" || legacy[0].Label != "" {
+		t.Fatalf("legacy key without metadata: %d %s", status, body)
 	}
 	shutdown()
 }

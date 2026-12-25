@@ -27,6 +27,23 @@ type User struct {
 	TelegramID *int64    `json:"telegram_id,omitempty"`
 }
 
+// Character contains only editable appearance options. Zero is a valid
+// palette selection, so missing options are distinct from the first color.
+type Character struct {
+	Name      string `json:"name"`
+	Class     string `json:"class"`
+	Skin      *uint8 `json:"skin"`
+	Hair      *uint8 `json:"hair"`
+	HairColor *uint8 `json:"hair_color"`
+	Outfit    *uint8 `json:"outfit"`
+	Eyes      *uint8 `json:"eyes"`
+}
+
+type CharacterProfile struct {
+	Character *Character `json:"character"`
+	HeroLevel int        `json:"hero_level"`
+}
+
 // ClientKeyLimits are the per-key quotas. Zero means "no limit"; RPM = 0
 // falls back to the global rate limit setting.
 type ClientKeyLimits struct {
@@ -137,6 +154,12 @@ type UpstreamKey struct {
 	// the provider default applies.
 	DailyTokens int64     `json:"daily_tokens"`
 	CreatedAt   time.Time `json:"created_at"`
+}
+
+// UserUpstreamKey keeps private provider account details out of shared pool views.
+type UserUpstreamKey struct {
+	UpstreamKey
+	Email string `json:"email,omitempty"`
 }
 
 // UpstreamKeyExport is a pooled key together with its encrypted secret and

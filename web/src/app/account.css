@@ -238,6 +238,16 @@
 }
 .ac-panel ul li + li { margin-top: 16px; }
 .ac-identity { gap: 3px 12px; }
+.ac-key-details {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	gap: 4px 14px;
+	margin: 0;
+	font-size: 14px;
+	line-height: 1.5;
+}
+.ac-key-details dt { color: var(--muted); }
+.ac-key-details dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
 .ac-identity code { color: var(--muted); font-size: 12px; }
 .ac-remove { margin-inline-start: auto; font-size: 13px; }
 .ac-remove .ac-row { justify-content: end; }

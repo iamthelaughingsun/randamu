@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { ArrowDown, ArrowUp, Check, Paperclip, SlidersHorizontal, Square, X } from "lucide-react";
-import Mascot from "./Mascot";
+import { Avatar } from "./HeroState";
 import Pixel from "./Pixel";
 import Scene from "./Scene";
 import { Menu } from "./Windows";
@@ -125,14 +125,14 @@ export default function Agent({ visible, theme, editor, unlock, thread, model, f
 				{state === "loading" && <p className="muted">Открываем чат…</p>}
 				{messages.map((m, i) => m.role === "user" ? <div className="user-message" key={i}>{m.text}</div> : (
 					<article className="bot-message" key={i}>
-						<div className="byline"><Mascot size={30} />randamu</div>
+						<div className="byline"><Avatar size={30} />randamu</div>
 						<Suspense fallback={<div className="plain">{m.text}</div>}>
 							<Reply text={m.text} retry={i === messages.length - 1 && messages[i-1]?.role === "user" ? () => send(messages[i-1].text) : undefined} />
 						</Suspense>
 					</article>
 				))}
-				{busy && <div className="byline waiting" role="status"><Mascot size={36} mood="busy" />Думаю…</div>}
-				{error && <div className="thread-error" role="alert"><Mascot size={32} mood="error" />{error}
+				{busy && <div className="byline waiting" role="status"><Avatar size={36} />Думаю…</div>}
+				{error && <div className="thread-error" role="alert"><Avatar size={32} />{error}
 					<button className="secondary" onClick={state === "failed" ? reload : () => send(messages[messages.length-1].text)}>Повторить</button>
 				</div>}
 				{!busy && files.length > 0 && <button className="file-link" onClick={openFiles}><Pixel name="folder" />Мои файлы ({files.length})</button>}
