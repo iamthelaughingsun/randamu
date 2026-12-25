@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { AppBar } from "@skeletonlabs/skeleton-react";
 import { ApiError, api, clearToken, getToken, saveToken } from "./api";
 import { getTelegramWebApp } from "./telegram";
-import type { ClientKey, User } from "./types";
+import type { ClientKey, Entitlement, Provider, UpstreamKey, User } from "./types";
 
 const API_BASE = "https://api.randamu.crssr.ru";
 const EXAMPLE_CURL = `curl ${API_BASE}/v1beta/models/gemini-2.5-flash:generateContent \
@@ -10,21 +10,41 @@ const EXAMPLE_CURL = `curl ${API_BASE}/v1beta/models/gemini-2.5-flash:generateCo
   -H "Content-Type: application/json" \
   -d '{"contents":[{"parts":[{"text":"Привет"}]}]}'`;
 
-type Phase = "booting" | "login" | "ready" | "outside" | "error";
+type Phase = "booting" | "ready" | "outside" | "error";
+
+function fmt(n: number): string {
+	return n.toLocaleString("ru-RU");
+}
 
 export default function App() {
 	const [phase, setPhase] = useState<Phase>("booting");
 	const [error, setError] = useState("");
 	const [user, setUser] = useState<User | null>(null);
 	const [keys, setKeys] = useState<ClientKey[]>([]);
+	const [entitlement, setEntitlement] = useState<Entitlement | null>(null);
+	const [providers, setProviders] = useState<Provider[]>([]);
+	const [upstreamKeys, setUpstreamKeys] = useState<UpstreamKey[]>([]);
 	const [name, setName] = useState("");
 	const [createdKey, setCreatedKey] = useState("");
 	const [busy, setBusy] = useState(false);
+	const [upForm, setUpForm] = useState({ provider_id: "", api_key: "", label: "" });
+	const [upBusy, setUpBusy] = useState(false);
+	const [upError, setUpError] = useState("");
 
 	const loadData = useCallback(async () => {
-		const [me, list] = await Promise.all([api<User>("/me"), api<ClientKey[]>("/client-keys")]);
+		const [me, list, ent, provs, ups] = await Promise.all([
+			api<User>("/me"),
+			api<ClientKey[]>("/client-keys"),
+			api<Entitlement>("/entitlement"),
+			api<Provider[]>("/providers"),
+			api<UpstreamKey[]>("/upstream-keys"),
+		]);
 		setUser(me);
 		setKeys(list);
+		setEntitlement(ent);
+		setProviders(provs);
+		setUpstreamKeys(ups);
+		setUpForm((f) => (f.provider_id ? f : { ...f, provider_id: provs[0]?.id ?? "" }));
 		setPhase("ready");
 	}, []);
 
@@ -103,6 +123,36 @@ export default function App() {
 		}
 	}
 
+	async function contributeKey(e: FormEvent) {
+		e.preventDefault();
+		setUpBusy(true);
+		setUpError("");
+		try {
+			await api<UpstreamKey>("/upstream-keys", {
+				method: "POST",
+				body: JSON.stringify(upForm),
+			});
+			setUpForm({ ...upForm, api_key: "", label: "" });
+			await loadData();
+		} catch (err) {
+			setUpError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setUpBusy(false);
+		}
+	}
+
+	async function removeUpstreamKey(key: UpstreamKey) {
+		if (!confirm(`Убрать ключ ${key.label || key.provider_name} из пула?`)) {
+			return;
+		}
+		try {
+			await api<void>(`/upstream-keys/${key.id}`, { method: "DELETE" });
+			await loadData();
+		} catch (err) {
+			setUpError(err instanceof Error ? err.message : String(err));
+		}
+	}
+
 	async function copy(text: string) {
 		try {
 			await navigator.clipboard.writeText(text);
@@ -111,6 +161,8 @@ export default function App() {
 			setError("Не удалось скопировать");
 		}
 	}
+
+	const unlimited = entitlement?.unlimited ?? false;
 
 	return (
 		<div className="min-h-screen pb-8">
@@ -185,6 +237,157 @@ export default function App() {
 						)}
 
 						<section className="card preset-filled-surface-100-900 space-y-3 p-4">
+							<div className="flex flex-wrap items-center justify-between gap-2">
+								<h2 className="h4">Мой вклад</h2>
+								{entitlement && (
+									<span
+										className={`badge ${
+											entitlement.rank === "user" ? "preset-tonal" : "preset-filled-success-500"
+										}`}
+									>
+										{entitlement.rank === "premium"
+											? "premium"
+											: entitlement.rank === "admin"
+												? "admin"
+												: "участник"}
+									</span>
+								)}
+							</div>
+
+							{entitlement && (
+								<div className="space-y-2">
+									{unlimited ? (
+										<p className="text-sm">
+											Ваш ранг даёт <strong>безлимитный инференс</strong>.
+										</p>
+									) : (
+										<>
+											<p className="text-sm opacity-70">
+												Вы получаете 70% инференса сданных ключей, остальные 30% уходят в общий пул.
+											</p>
+											<div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+												<div>
+													<div className="opacity-60">Ключей в пуле</div>
+													<div className="text-base font-semibold">{entitlement.contributed_keys}</div>
+												</div>
+												<div>
+													<div className="opacity-60">Ёмкость сегодня</div>
+													<div className="text-base font-semibold">{fmt(entitlement.capacity_today)}</div>
+												</div>
+												<div>
+													<div className="opacity-60">Ваша доля (70%)</div>
+													<div className="text-base font-semibold">{fmt(entitlement.entitlement_today)}</div>
+												</div>
+												<div>
+													<div className="opacity-60">Осталось сегодня</div>
+													<div className="text-base font-semibold">{fmt(entitlement.remaining_today)}</div>
+												</div>
+											</div>
+											{entitlement.contributed_keys === 0 && (
+												<p className="text-sm text-warning-500">
+													Пока вы не сдали ни одного ключа, инференс недоступен. Добавьте свой API-ключ ниже.
+												</p>
+											)}
+										</>
+									)}
+								</div>
+							)}
+
+							<form className="space-y-3" onSubmit={contributeKey}>
+								<div className="grid gap-3 sm:grid-cols-2">
+									<label className="label">
+										<span className="label-text">Провайдер</span>
+										<select
+											className="select"
+											required
+											value={upForm.provider_id}
+											onChange={(e) => setUpForm({ ...upForm, provider_id: e.target.value })}
+										>
+											<option value="" disabled>
+												Выберите провайдера
+											</option>
+											{providers.map((p) => (
+												<option key={p.id} value={p.id}>
+													{p.name} ({p.kind})
+												</option>
+											))}
+										</select>
+									</label>
+									<label className="label">
+										<span className="label-text">Название</span>
+										<input
+											className="input"
+											placeholder="мой ключ"
+											maxLength={100}
+											value={upForm.label}
+											onChange={(e) => setUpForm({ ...upForm, label: e.target.value })}
+										/>
+									</label>
+								</div>
+								<label className="label">
+									<span className="label-text">API-ключ провайдера</span>
+									<input
+										className="input"
+										type="password"
+										required
+										autoComplete="off"
+										placeholder="AIza… / gsk_…"
+										value={upForm.api_key}
+										onChange={(e) => setUpForm({ ...upForm, api_key: e.target.value })}
+									/>
+								</label>
+								<p className="text-xs opacity-60">
+									Ключ проверяется запросом к провайдеру, шифруется и попадает в общий пул. Забрать его
+									обратно из приложения нельзя — только убрать из пула.
+								</p>
+								{upError && <p className="text-sm text-error-500">{upError}</p>}
+								<button type="submit" className="btn preset-filled" disabled={upBusy || !upForm.provider_id}>
+									{upBusy ? "Проверка ключа…" : "Сдать ключ в пул"}
+								</button>
+							</form>
+
+							{upstreamKeys.length > 0 && (
+								<ul className="space-y-2">
+									{upstreamKeys.map((k) => (
+										<li key={k.id} className="rounded-container space-y-2 preset-tonal p-3">
+											<div className="flex flex-wrap items-center justify-between gap-2">
+												<div>
+													<div className="font-semibold">
+														{k.provider_name} · {k.label || "без названия"}
+													</div>
+													<code className="code text-xs">{k.fingerprint.slice(0, 12)}…</code>
+												</div>
+												<span
+													className={`badge ${
+														k.status === "active"
+															? "preset-filled-success-500"
+															: k.status === "invalid"
+																? "preset-filled-error-500"
+																: "preset-tonal"
+													}`}
+												>
+													{k.status}
+												</span>
+											</div>
+											<div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+												<span className="opacity-70">
+													сегодня: {fmt(k.tokens_today)} / {k.capacity_today ? fmt(k.capacity_today) : "∞"} токенов
+												</span>
+												<button
+													type="button"
+													className="btn btn-xs preset-outlined-error-500"
+													onClick={() => void removeUpstreamKey(k)}
+												>
+													Убрать из пула
+												</button>
+											</div>
+										</li>
+									))}
+								</ul>
+							)}
+						</section>
+
+						<section className="card preset-filled-surface-100-900 space-y-3 p-4">
 							<div className="flex items-center justify-between gap-2">
 								<h2 className="h4">Подключение</h2>
 								<button type="button" className="btn btn-sm preset-tonal" onClick={() => void copy(API_BASE)}>
@@ -244,11 +447,11 @@ export default function App() {
 											</div>
 											<div>
 												<div className="opacity-60">Токенов сегодня</div>
-												<div className="font-semibold">{k.tokens_today.toLocaleString("ru-RU")}</div>
+												<div className="font-semibold">{fmt(k.tokens_today)}</div>
 											</div>
 											<div>
 												<div className="opacity-60">Токенов за месяц</div>
-												<div className="font-semibold">{k.tokens_this_month.toLocaleString("ru-RU")}</div>
+												<div className="font-semibold">{fmt(k.tokens_this_month)}</div>
 											</div>
 										</div>
 										<div className="flex flex-wrap items-center justify-between gap-2">

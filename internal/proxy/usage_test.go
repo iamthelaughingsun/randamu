@@ -184,15 +184,16 @@ func TestProxyStickyCachedContent(t *testing.T) {
 }
 
 type fakeQuotas struct {
-	limits domain.ClientKeyLimits
-	reason string
-	err    error
-	calls  int
+	limits    domain.ClientKeyLimits
+	unlimited bool
+	reason    string
+	err       error
+	calls     int
 }
 
-func (f *fakeQuotas) CheckQuota(_ context.Context, _ uuid.UUID) (domain.ClientKeyLimits, string, error) {
+func (f *fakeQuotas) CheckQuota(_ context.Context, _ uuid.UUID) (domain.QuotaDecision, error) {
 	f.calls++
-	return f.limits, f.reason, f.err
+	return domain.QuotaDecision{Limits: f.limits, Unlimited: f.unlimited, Reason: f.reason}, f.err
 }
 
 func newQuotaTestEnv(t *testing.T, quotas *fakeQuotas, upstream http.Handler) *testEnv {

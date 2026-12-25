@@ -109,6 +109,19 @@ export default function Users({ ctx }: { ctx: AppCtx }) {
 		}
 	}
 
+	async function setRank(u: User, rank: string) {
+		const result = await ctx.wrap(() =>
+			api<{ id: string; rank: string }>(`/users/${u.id}`, {
+				method: "PATCH",
+				body: JSON.stringify({ rank }),
+			}),
+		);
+		if (result) {
+			ctx.notify(`Ранг ${u.email || u.name || shortID(u.id)}: ${rank}`, "success");
+			void load();
+		}
+	}
+
 	function userName(id: string): string {
 		const u = users.find((item) => item.id === id);
 		return u ? u.email : shortID(id);
@@ -369,6 +382,8 @@ export default function Users({ ctx }: { ctx: AppCtx }) {
 						<tr>
 							<th>Email</th>
 							<th>Имя</th>
+							<th>Telegram</th>
+							<th>Ранг</th>
 							<th>ID</th>
 							<th>Создан</th>
 						</tr>
@@ -376,15 +391,27 @@ export default function Users({ ctx }: { ctx: AppCtx }) {
 					<tbody>
 						{users.map((u) => (
 							<tr key={u.id}>
-								<td>{u.email}</td>
+								<td>{u.email || "—"}</td>
 								<td>{u.name || "—"}</td>
+								<td className="font-mono text-xs">{u.telegram_id ?? "—"}</td>
+								<td>
+									<select
+										className="select w-auto!"
+										value={u.rank || "user"}
+										onChange={(e) => void setRank(u, e.target.value)}
+									>
+										<option value="user">user (70% своих ключей)</option>
+										<option value="premium">premium (безлимит)</option>
+										<option value="admin">admin (безлимит)</option>
+									</select>
+								</td>
 								<td className="font-mono text-xs">{shortID(u.id)}</td>
 								<td className="text-xs">{formatTime(u.created_at)}</td>
 							</tr>
 						))}
 						{users.length === 0 && (
 							<tr>
-								<td colSpan={4} className="opacity-60">
+								<td colSpan={6} className="opacity-60">
 									Пользователей нет
 								</td>
 							</tr>

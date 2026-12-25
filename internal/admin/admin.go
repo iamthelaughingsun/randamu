@@ -27,15 +27,17 @@ import (
 // Store is the persistence dependency of the admin API.
 type Store interface {
 	CreateProvider(ctx context.Context, name string, kind domain.ProviderKind,
-		baseURL, pathPrefix, description string) (domain.Provider, error)
+		baseURL, pathPrefix, description string, defaultDailyTokens int64) (domain.Provider, error)
 	ListProviders(ctx context.Context) ([]domain.Provider, error)
 	GetProvider(ctx context.Context, id uuid.UUID) (domain.Provider, error)
 	UpdateProvider(ctx context.Context, id uuid.UUID,
-		baseURL, pathPrefix, description *string, enabled *bool) (domain.Provider, error)
+		baseURL, pathPrefix, description *string, enabled *bool, defaultDailyTokens *int64) (domain.Provider, error)
 	DeleteProvider(ctx context.Context, id uuid.UUID) error
 
 	CreateUser(ctx context.Context, email, name string) (domain.User, error)
 	ListUsers(ctx context.Context) ([]domain.User, error)
+	SetUserRank(ctx context.Context, id uuid.UUID, rank string) error
+	EnsureTelegramAdmin(ctx context.Context, telegramID int64) (domain.User, error)
 	CreateClientKey(ctx context.Context, userID uuid.UUID, name string, keyHash []byte, prefix string,
 		limits domain.ClientKeyLimits) (domain.ClientKey, error)
 	ListClientKeys(ctx context.Context) ([]domain.ClientKey, error)
@@ -45,7 +47,7 @@ type Store interface {
 	RevokeClientKey(ctx context.Context, id uuid.UUID) error
 
 	CreateUpstreamKey(ctx context.Context, providerID uuid.UUID, owner *uuid.UUID,
-		label string, ciphertext []byte, fingerprint string) (domain.UpstreamKey, error)
+		label string, ciphertext []byte, fingerprint string, dailyTokens int64) (domain.UpstreamKey, error)
 	ListUpstreamKeys(ctx context.Context, providerID *uuid.UUID) ([]domain.UpstreamKey, error)
 	SetUpstreamKeyStatus(ctx context.Context, id uuid.UUID, status domain.UpstreamKeyStatus) error
 	DeleteUpstreamKey(ctx context.Context, id uuid.UUID) error
@@ -79,6 +81,7 @@ func New(st Store, box *secrets.Box, adminToken string, log *slog.Logger) *Handl
 
 	h.mux.HandleFunc("GET /admin/v1/users", h.listUsers)
 	h.mux.HandleFunc("POST /admin/v1/users", h.createUser)
+	h.mux.HandleFunc("PATCH /admin/v1/users/{id}", h.updateUser)
 	h.mux.HandleFunc("POST /admin/v1/users/{id}/client-keys", h.createClientKey)
 	h.mux.HandleFunc("GET /admin/v1/client-keys", h.listClientKeys)
 	h.mux.HandleFunc("PATCH /admin/v1/client-keys/{id}", h.updateClientKey)
@@ -146,14 +149,19 @@ func (h *Handler) getProvider(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) createProvider(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name        string `json:"name"`
-		Kind        string `json:"kind"`
-		BaseURL     string `json:"base_url"`
-		PathPrefix  string `json:"path_prefix"`
-		Description string `json:"description"`
+		Name               string `json:"name"`
+		Kind               string `json:"kind"`
+		BaseURL            string `json:"base_url"`
+		PathPrefix         string `json:"path_prefix"`
+		Description        string `json:"description"`
+		DefaultDailyTokens int64  `json:"default_daily_tokens"`
 	}
 	if err := httpapi.ReadJSON(w, r, &body); err != nil {
 		httpapi.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.DefaultDailyTokens < 0 {
+		httpapi.WriteError(w, http.StatusBadRequest, "default_daily_tokens must not be negative")
 		return
 	}
 	body.Name = strings.TrimSpace(body.Name)
@@ -172,7 +180,7 @@ func (h *Handler) createProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	provider, err := h.store.CreateProvider(r.Context(), body.Name, kind,
-		baseURL, prefix, strings.TrimSpace(body.Description))
+		baseURL, prefix, strings.TrimSpace(body.Description), body.DefaultDailyTokens)
 	switch {
 	case errors.Is(err, store.ErrConflict):
 		httpapi.WriteError(w, http.StatusConflict, "a provider with this name already exists")
@@ -190,13 +198,18 @@ func (h *Handler) updateProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		BaseURL     *string `json:"base_url"`
-		PathPrefix  *string `json:"path_prefix"`
-		Description *string `json:"description"`
-		Enabled     *bool   `json:"enabled"`
+		BaseURL            *string `json:"base_url"`
+		PathPrefix         *string `json:"path_prefix"`
+		Description        *string `json:"description"`
+		Enabled            *bool   `json:"enabled"`
+		DefaultDailyTokens *int64  `json:"default_daily_tokens"`
 	}
 	if err := httpapi.ReadJSON(w, r, &body); err != nil {
 		httpapi.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.DefaultDailyTokens != nil && *body.DefaultDailyTokens < 0 {
+		httpapi.WriteError(w, http.StatusBadRequest, "default_daily_tokens must not be negative")
 		return
 	}
 	if body.BaseURL != nil || body.PathPrefix != nil {
@@ -224,7 +237,7 @@ func (h *Handler) updateProvider(w http.ResponseWriter, r *http.Request) {
 		body.Description = &trimmed
 	}
 	provider, err := h.store.UpdateProvider(r.Context(), id,
-		body.BaseURL, body.PathPrefix, body.Description, body.Enabled)
+		body.BaseURL, body.PathPrefix, body.Description, body.Enabled, body.DefaultDailyTokens)
 	if err != nil {
 		h.providerError(w, err)
 		return
@@ -311,6 +324,34 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 type createdClientKey struct {
 	domain.ClientKey
 	Key string `json:"key"` // shown exactly once
+}
+
+func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.pathID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Rank string `json:"rank"`
+	}
+	if err := httpapi.ReadJSON(w, r, &body); err != nil {
+		httpapi.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	rank := strings.TrimSpace(body.Rank)
+	if rank != domain.RankUser && rank != domain.RankPremium && rank != domain.RankAdmin {
+		httpapi.WriteError(w, http.StatusBadRequest, "rank must be user, premium or admin")
+		return
+	}
+	if err := h.store.SetUserRank(r.Context(), id, rank); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			httpapi.WriteError(w, http.StatusNotFound, "user not found")
+			return
+		}
+		h.internal(w, "set user rank", err)
+		return
+	}
+	httpapi.WriteJSON(w, http.StatusOK, map[string]any{"id": id, "rank": rank})
 }
 
 func (h *Handler) createClientKey(w http.ResponseWriter, r *http.Request) {
@@ -475,6 +516,7 @@ func (h *Handler) createUpstreamKey(w http.ResponseWriter, r *http.Request) {
 		APIKey      string `json:"api_key"`
 		Label       string `json:"label"`
 		OwnerUserID string `json:"owner_user_id"`
+		DailyTokens int64  `json:"daily_tokens"`
 	}
 	if err := httpapi.ReadJSON(w, r, &body); err != nil {
 		httpapi.WriteError(w, http.StatusBadRequest, err.Error())
@@ -488,6 +530,10 @@ func (h *Handler) createUpstreamKey(w http.ResponseWriter, r *http.Request) {
 	apiKey := strings.TrimSpace(body.APIKey)
 	if apiKey == "" {
 		httpapi.WriteError(w, http.StatusBadRequest, "api_key is required")
+		return
+	}
+	if body.DailyTokens < 0 {
+		httpapi.WriteError(w, http.StatusBadRequest, "daily_tokens must not be negative")
 		return
 	}
 	var owner *uuid.UUID
@@ -508,7 +554,7 @@ func (h *Handler) createUpstreamKey(w http.ResponseWriter, r *http.Request) {
 	fingerprint := hex.EncodeToString(authkey.Hash(apiKey))
 
 	key, err := h.store.CreateUpstreamKey(r.Context(), providerID, owner,
-		strings.TrimSpace(body.Label), ciphertext, fingerprint)
+		strings.TrimSpace(body.Label), ciphertext, fingerprint, body.DailyTokens)
 	switch {
 	case errors.Is(err, store.ErrConflict):
 		httpapi.WriteError(w, http.StatusConflict, "this key is already configured for the provider")

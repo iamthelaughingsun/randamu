@@ -121,21 +121,50 @@ func (s *Store) ClientKeyUsage(ctx context.Context, id uuid.UUID) (domain.Client
 	return u, nil
 }
 
-// CheckQuota returns the limits of a client key and reports whether it may
-// make another request: an empty reason means allowed, otherwise it explains
-// which request/day or token quota is exhausted.
-func (s *Store) CheckQuota(ctx context.Context, id uuid.UUID) (domain.ClientKeyLimits, string, error) {
-	u, err := s.ClientKeyUsage(ctx, id)
+// CheckQuota returns the limits of a client key and decides whether the
+// request is allowed. Premium users and admins are unlimited; regular users
+// are limited by their per-key limits and by their daily inference share
+// (70% of the capacity of the upstream keys they contributed).
+func (s *Store) CheckQuota(ctx context.Context, id uuid.UUID) (domain.QuotaDecision, error) {
+	var userID uuid.UUID
+	var limits domain.ClientKeyLimits
+	err := s.pool.QueryRow(ctx,
+		`SELECT c.user_id, c.rpm, c.rpd, c.daily_tokens, c.monthly_tokens
+		 FROM client_keys c WHERE c.id = $1`, id,
+	).Scan(&userID, &limits.RPM, &limits.RPD, &limits.DailyTokens, &limits.MonthlyTokens)
 	if err != nil {
-		return domain.ClientKeyLimits{}, "", err
+		return domain.QuotaDecision{}, mapError(err)
+	}
+	decision := domain.QuotaDecision{Limits: limits}
+
+	entitlement, err := s.UserEntitlement(ctx, userID)
+	if err != nil {
+		return decision, err
+	}
+	if entitlement.Rank == domain.RankPremium || entitlement.Rank == domain.RankAdmin {
+		decision.Unlimited = true
+		return decision, nil
+	}
+	if entitlement.ContributedKeys == 0 {
+		decision.Reason = "no contributed keys: add an API key to get inference"
+		return decision, nil
+	}
+	if !entitlement.Unlimited && entitlement.UsedToday >= entitlement.EntitlementToday {
+		decision.Reason = "daily inference share exhausted (70% of contributed keys)"
+		return decision, nil
+	}
+
+	usage, err := s.ClientKeyUsage(ctx, id)
+	if err != nil {
+		return decision, err
 	}
 	switch {
-	case u.RPD > 0 && u.RequestsToday >= int64(u.RPD):
-		return u.ClientKeyLimits, "daily request limit exceeded", nil
-	case u.DailyTokens > 0 && u.TokensToday >= u.DailyTokens:
-		return u.ClientKeyLimits, "daily token limit exceeded", nil
-	case u.MonthlyTokens > 0 && u.TokensThisMonth >= u.MonthlyTokens:
-		return u.ClientKeyLimits, "monthly token limit exceeded", nil
+	case limits.RPD > 0 && usage.RequestsToday >= int64(limits.RPD):
+		decision.Reason = "daily request limit exceeded"
+	case limits.DailyTokens > 0 && usage.TokensToday >= limits.DailyTokens:
+		decision.Reason = "daily token limit exceeded"
+	case limits.MonthlyTokens > 0 && usage.TokensThisMonth >= limits.MonthlyTokens:
+		decision.Reason = "monthly token limit exceeded"
 	}
-	return u.ClientKeyLimits, "", nil
+	return decision, nil
 }

@@ -4,7 +4,14 @@ import { api } from "./api";
 import { formatTime, shortID, type AppCtx } from "./ctx";
 import type { Provider } from "./types";
 
-const emptyForm = { name: "", kind: "openai", base_url: "", path_prefix: "", description: "" };
+const emptyForm = {
+	name: "",
+	kind: "openai",
+	base_url: "",
+	path_prefix: "",
+	description: "",
+	default_daily_tokens: 0,
+};
 
 export default function Providers({ ctx }: { ctx: AppCtx }) {
 	const [providers, setProviders] = useState<Provider[]>([]);
@@ -105,6 +112,18 @@ export default function Providers({ ctx }: { ctx: AppCtx }) {
 							onChange={(e) => setForm({ ...form, path_prefix: e.target.value })}
 						/>
 					</label>
+					<label className="label">
+						<span className="label-text">Токенов/сутки на ключ (0 = без лимита)</span>
+						<input
+							className="input"
+							type="number"
+							min={0}
+							value={form.default_daily_tokens}
+							onChange={(e) =>
+								setForm({ ...form, default_daily_tokens: Math.max(0, Number(e.target.value) || 0) })
+							}
+						/>
+					</label>
 					<label className="label md:col-span-2">
 						<span className="label-text">Описание</span>
 						<input
@@ -135,6 +154,7 @@ export default function Providers({ ctx }: { ctx: AppCtx }) {
 							<th>Тип</th>
 							<th>Base URL</th>
 							<th>Prefix</th>
+							<th>Токенов/сутки</th>
 							<th>Включён</th>
 							<th>Создан</th>
 							<th />
@@ -152,6 +172,7 @@ export default function Providers({ ctx }: { ctx: AppCtx }) {
 								</td>
 								<td className="max-w-xs! truncate">{p.base_url}</td>
 								<td>{p.path_prefix || "—"}</td>
+								<td>{p.default_daily_tokens ? p.default_daily_tokens.toLocaleString("ru-RU") : "∞"}</td>
 								<td>
 									<Switch checked={p.enabled} onCheckedChange={(d) => void toggle(p, d.checked)}>
 										<Switch.Control>
@@ -170,7 +191,7 @@ export default function Providers({ ctx }: { ctx: AppCtx }) {
 						))}
 						{providers.length === 0 && (
 							<tr>
-								<td colSpan={7} className="opacity-60">
+								<td colSpan={8} className="opacity-60">
 									Провайдеров нет
 								</td>
 							</tr>

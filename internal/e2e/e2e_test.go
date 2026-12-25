@@ -86,6 +86,9 @@ func TestE2E(t *testing.T) {
 	t.Run("user mini app self-service", func(t *testing.T) {
 		testUserMiniApp(t, dbPool)
 	})
+	t.Run("contributions, 70% share and ranks", func(t *testing.T) {
+		testContributions(t, dbPool, box)
+	})
 }
 
 func testLogger() *slog.Logger {
@@ -172,6 +175,9 @@ func createFixture(t *testing.T, adminSrv *httptest.Server, upstreamKeys ...stri
 	var user domain.User
 	adminJSON(t, adminSrv, http.MethodPost, "/admin/v1/users",
 		`{"email":"e2e@example.com","name":"E2E"}`, &user)
+	// Fixtures exercise routing/pool behaviour, not the contribution gate.
+	adminJSON(t, adminSrv, http.MethodPatch, "/admin/v1/users/"+user.ID.String(),
+		`{"rank":"premium"}`, nil)
 
 	var created struct {
 		domain.ClientKey
@@ -593,6 +599,10 @@ func testClientQuotas(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 	var stored domain.UpstreamKey
 	adminJSON(t, adminSrv, http.MethodPost, "/admin/v1/upstream-keys",
 		fmt.Sprintf(`{"provider_id":%q,"api_key":"gemini-key-A","label":"test"}`, providerID), &stored)
+	// The user must have contributed a key to pass the contribution gate.
+	adminJSON(t, adminSrv, http.MethodPost, "/admin/v1/upstream-keys",
+		fmt.Sprintf(`{"provider_id":%q,"api_key":"gemini-key-owned","label":"owned","owner_user_id":%q}`,
+			providerID, user.ID), &stored)
 
 	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		io.WriteString(w, `{"ok":true}`)
@@ -780,7 +790,11 @@ func signedInitDataE2E(t *testing.T, botToken string, user tgauth.User, authDate
 func testUserMiniApp(t *testing.T, dbPool *pgxpool.Pool) {
 	truncate(t, dbPool)
 	const botToken = "123456:E2E-BOT"
-	srv := httptest.NewServer(userapi.New(store.New(dbPool), adminToken, botToken, testLogger()))
+	box, err := secrets.New(bytes.Repeat([]byte{42}, secrets.KeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(userapi.New(store.New(dbPool), box, adminToken, botToken, testLogger()))
 	defer srv.Close()
 
 	call := func(method, path, token, body string) (int, []byte) {
@@ -885,4 +899,209 @@ func testUserMiniApp(t *testing.T, dbPool *pgxpool.Pool) {
 	if len(list) != 1 || list[0].RevokedAt == nil {
 		t.Fatalf("revoked key = %+v", list)
 	}
+}
+
+func testContributions(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
+	truncate(t, dbPool)
+	const botToken = "123456:E2E-BOT"
+	adminSrv := newAdminServer(t, dbPool, box)
+
+	var upstreamMode struct {
+		sync.Mutex
+		quota bool
+	}
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/openai/v1/models":
+			if r.Header.Get("Authorization") != "Bearer good-key" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"data":[]}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/openai/v1/chat/completions":
+			upstreamMode.Lock()
+			quota := upstreamMode.quota
+			upstreamMode.Unlock()
+			if quota {
+				w.Header().Set("Retry-After", "1")
+				w.WriteHeader(http.StatusTooManyRequests)
+				io.WriteString(w, `{"error":"quota"}`)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"choices":[],"usage":{"prompt_tokens":40,"total_tokens":100}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstreamSrv.Close()
+
+	var provider domain.Provider
+	adminJSON(t, adminSrv, http.MethodPost, "/admin/v1/providers",
+		fmt.Sprintf(`{"name":"groq","kind":"openai","base_url":%q,"path_prefix":"/openai/v1","default_daily_tokens":1000}`,
+			upstreamSrv.URL), &provider)
+	if provider.DefaultDailyTokens != 1000 {
+		t.Fatalf("provider = %+v", provider)
+	}
+
+	userSrv := httptest.NewServer(userapi.New(store.New(dbPool), box, adminToken, botToken, testLogger()))
+	defer userSrv.Close()
+	userCall := func(method, path, token, body string) (int, []byte) {
+		req, err := http.NewRequest(method, userSrv.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, data
+	}
+	init := signedInitDataE2E(t, botToken, tgauth.User{ID: 888001, FirstName: "Contributor"}, time.Now().Unix())
+	status, body := userCall(http.MethodPost, "/app/v1/auth/telegram", "",
+		fmt.Sprintf(`{"init_data":%q}`, init))
+	if status != http.StatusOK {
+		t.Fatalf("login: status %d, body %s", status, body)
+	}
+	var login struct {
+		Token string      `json:"token"`
+		User  domain.User `json:"user"`
+	}
+	if err := json.Unmarshal(body, &login); err != nil {
+		t.Fatal(err)
+	}
+	userToken := login.Token
+
+	status, body = userCall(http.MethodGet, "/app/v1/providers", userToken, "")
+	if status != http.StatusOK || !strings.Contains(string(body), `"name":"groq"`) ||
+		!strings.Contains(string(body), `"default_daily_tokens":1000`) {
+		t.Fatalf("providers: status %d, body %s", status, body)
+	}
+
+	// A key that the upstream rejects must not enter the pool.
+	status, body = userCall(http.MethodPost, "/app/v1/upstream-keys", userToken,
+		fmt.Sprintf(`{"provider_id":%q,"api_key":"bad-key","label":"bad"}`, provider.ID))
+	if status != http.StatusBadRequest || !strings.Contains(string(body), "key check failed") {
+		t.Fatalf("bad key: status %d, body %s", status, body)
+	}
+
+	status, body = userCall(http.MethodPost, "/app/v1/upstream-keys", userToken,
+		fmt.Sprintf(`{"provider_id":%q,"api_key":"good-key","label":"my groq"}`, provider.ID))
+	if status != http.StatusCreated {
+		t.Fatalf("contribute: status %d, body %s", status, body)
+	}
+	var contributed userapi.UpstreamKeyView
+	if err := json.Unmarshal(body, &contributed); err != nil {
+		t.Fatal(err)
+	}
+	if contributed.OwnerUserID == nil || *contributed.OwnerUserID != login.User.ID ||
+		contributed.CapacityToday != 1000 || contributed.ProviderName != "groq" {
+		t.Fatalf("contributed = %+v", contributed)
+	}
+	if status, _ := userCall(http.MethodPost, "/app/v1/upstream-keys", userToken,
+		fmt.Sprintf(`{"provider_id":%q,"api_key":"good-key","label":"dup"}`, provider.ID)); status != http.StatusConflict {
+		t.Fatalf("duplicate key: status %d", status)
+	}
+
+	entitlement := func() domain.Entitlement {
+		status, body := userCall(http.MethodGet, "/app/v1/entitlement", userToken, "")
+		if status != http.StatusOK {
+			t.Fatalf("entitlement: status %d, body %s", status, body)
+		}
+		var e domain.Entitlement
+		if err := json.Unmarshal(body, &e); err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	e := entitlement()
+	if e.Rank != domain.RankUser || e.ContributedKeys != 1 || e.CapacityToday != 1000 ||
+		e.EntitlementToday != 700 || e.RemainingToday != 700 || e.Unlimited {
+		t.Fatalf("entitlement = %+v", e)
+	}
+
+	status, body = userCall(http.MethodPost, "/app/v1/client-keys", userToken, `{"name":"laptop"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("create client key: status %d, body %s", status, body)
+	}
+	var clientKey struct {
+		ID  string `json:"id"`
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(body, &clientKey); err != nil {
+		t.Fatal(err)
+	}
+
+	proxyURL, shutdown := newProxyServer(t, dbPool, box)
+	pstatus, pbody := proxyCall(t, proxyURL, http.MethodPost, "/openai/groq/chat/completions", clientKey.Key, `{"messages":[]}`)
+	if pstatus != http.StatusOK {
+		t.Fatalf("proxy request: status %d, body %s", pstatus, pbody)
+	}
+	shutdown()
+
+	e = entitlement()
+	if e.UsedToday != 100 || e.RemainingToday != 600 {
+		t.Fatalf("entitlement after request = %+v", e)
+	}
+
+	// Simulate the rest of the daily share being consumed.
+	if _, err := dbPool.Exec(context.Background(),
+		`INSERT INTO request_log (request_id, client_key_id, method, path, status_code, upstream_status, attempts, latency_ms, total_tokens)
+		 VALUES ('sim', $1, 'POST', '/x', 200, 200, 1, 1, 600)`, clientKey.ID); err != nil {
+		t.Fatal(err)
+	}
+	proxyURL, shutdown = newProxyServer(t, dbPool, box)
+	pstatus, pbody = proxyCall(t, proxyURL, http.MethodPost, "/openai/groq/chat/completions", clientKey.Key, `{"messages":[]}`)
+	if pstatus != http.StatusTooManyRequests || !strings.Contains(pbody, "daily inference share exhausted") {
+		t.Fatalf("over share: status %d, body %s", pstatus, pbody)
+	}
+	shutdown()
+
+	// Premium rank is unlimited.
+	adminJSON(t, adminSrv, http.MethodPatch, "/admin/v1/users/"+login.User.ID.String(), `{"rank":"premium"}`, nil)
+	if e := entitlement(); !e.Unlimited || e.Rank != domain.RankPremium {
+		t.Fatalf("premium entitlement = %+v", e)
+	}
+	proxyURL, shutdown = newProxyServer(t, dbPool, box)
+	if status, body := proxyCall(t, proxyURL, http.MethodPost, "/openai/groq/chat/completions", clientKey.Key, `{"messages":[]}`); status != http.StatusOK {
+		t.Fatalf("premium request: status %d, body %s", status, body)
+	}
+	shutdown()
+
+	// A 429 from upstream records how many tokens the key served today as its
+	// observed capacity.
+	upstreamMode.Lock()
+	upstreamMode.quota = true
+	upstreamMode.Unlock()
+	proxyURL, shutdown = newProxyServer(t, dbPool, box)
+	_, _ = proxyCall(t, proxyURL, http.MethodPost, "/openai/groq/chat/completions", clientKey.Key, `{"messages":[]}`)
+	shutdown()
+	waitFor(t, "observed capacity", func() bool {
+		var capacity int64
+		err := dbPool.QueryRow(context.Background(),
+			`SELECT coalesce(max(capacity), 0) FROM upstream_key_daily WHERE key_id = $1`,
+			contributed.ID).Scan(&capacity)
+		return err == nil && capacity == 200
+	})
+
+	// Back to a regular user: removing the contributed key closes access.
+	adminJSON(t, adminSrv, http.MethodPatch, "/admin/v1/users/"+login.User.ID.String(), `{"rank":"user"}`, nil)
+	if status, body := userCall(http.MethodDelete, "/app/v1/upstream-keys/"+contributed.ID.String(), userToken, ""); status != http.StatusNoContent {
+		t.Fatalf("delete contributed key: status %d, body %s", status, body)
+	}
+	if e := entitlement(); e.ContributedKeys != 0 || e.EntitlementToday != 0 {
+		t.Fatalf("entitlement after removal = %+v", e)
+	}
+	proxyURL, shutdown = newProxyServer(t, dbPool, box)
+	pstatus, pbody = proxyCall(t, proxyURL, http.MethodPost, "/openai/groq/chat/completions", clientKey.Key, `{"messages":[]}`)
+	if pstatus != http.StatusTooManyRequests || !strings.Contains(pbody, "no contributed keys") {
+		t.Fatalf("no keys: status %d, body %s", pstatus, pbody)
+	}
+	shutdown()
 }

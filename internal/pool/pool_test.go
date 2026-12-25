@@ -34,6 +34,7 @@ type fakeStore struct {
 	routes       map[string]domain.ResourceRoute
 	remembered   map[string]uuid.UUID
 	forgotten    []string
+	quotaHits    []uuid.UUID
 }
 
 func (f *fakeStore) ClaimKey(_ context.Context, providerID uuid.UUID, exclude []uuid.UUID) (domain.ClaimedKey, error) {
@@ -85,6 +86,11 @@ func (f *fakeStore) RememberResource(_ context.Context, name string, keyID uuid.
 
 func (f *fakeStore) ForgetResource(_ context.Context, name string) error {
 	f.forgotten = append(f.forgotten, name)
+	return nil
+}
+
+func (f *fakeStore) RecordQuotaHit(_ context.Context, id uuid.UUID) error {
+	f.quotaHits = append(f.quotaHits, id)
 	return nil
 }
 

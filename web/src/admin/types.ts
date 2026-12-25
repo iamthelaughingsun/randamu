@@ -21,6 +21,7 @@ export interface Provider {
 	path_prefix: string;
 	description: string;
 	enabled: boolean;
+	default_daily_tokens: number;
 	created_at: string;
 	updated_at: string;
 }
@@ -37,6 +38,7 @@ export interface UpstreamKey {
 	last_error?: string;
 	consecutive_failures: number;
 	total_requests: number;
+	daily_tokens: number;
 	created_at: string;
 }
 
@@ -44,7 +46,9 @@ export interface User {
 	id: string;
 	email: string;
 	name: string;
+	rank: string;
 	created_at: string;
+	telegram_id?: number;
 }
 
 export interface ClientKeyLimits {

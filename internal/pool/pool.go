@@ -31,6 +31,7 @@ type Store interface {
 	ResourceRoute(ctx context.Context, resourceName string) (domain.ResourceRoute, error)
 	RememberResource(ctx context.Context, resourceName string, keyID uuid.UUID) error
 	ForgetResource(ctx context.Context, resourceName string) error
+	RecordQuotaHit(ctx context.Context, keyID uuid.UUID) error
 }
 
 // Pool distributes requests over the stored upstream keys of each provider.
@@ -142,6 +143,11 @@ func (p *Pool) ReportFailure(ctx context.Context, id uuid.UUID, status int, retr
 		cooldown = retryAfter
 		if cooldown < p.cooldown {
 			cooldown = p.cooldown
+		}
+		// A 429 means the key ran out of its quota: remember how many tokens
+		// it served today as its observed daily capacity.
+		if err := p.store.RecordQuotaHit(ctx, id); err != nil {
+			p.log.Error("record quota hit", "key_id", id, "error", err)
 		}
 	case status == http.StatusForbidden:
 		cooldown = p.cooldown

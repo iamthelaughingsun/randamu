@@ -10,11 +10,12 @@ import (
 
 // CreateUser inserts a new user.
 func (s *Store) CreateUser(ctx context.Context, email, name string) (domain.User, error) {
-	u := domain.User{ID: uuid.New(), Email: email, Name: name}
+	u := domain.User{ID: uuid.New(), Email: email, Name: name, Rank: domain.RankUser}
 	err := s.pool.QueryRow(ctx,
-		`INSERT INTO users (id, email, name) VALUES ($1, $2, $3) RETURNING created_at`,
+		`INSERT INTO users (id, email, name) VALUES ($1, $2, $3)
+		 RETURNING rank, created_at`,
 		u.ID, u.Email, u.Name,
-	).Scan(&u.CreatedAt)
+	).Scan(&u.Rank, &u.CreatedAt)
 	return u, mapError(err)
 }
 
@@ -26,16 +27,41 @@ func (s *Store) GetOrCreateTelegramUser(ctx context.Context, telegramID int64, n
 		`INSERT INTO users (id, telegram_id, name) VALUES ($1, $2, $3)
 		 ON CONFLICT (telegram_id) DO UPDATE
 		 SET name = CASE WHEN users.name = '' THEN EXCLUDED.name ELSE users.name END
-		 RETURNING id, COALESCE(email, ''), name, created_at`,
+		 RETURNING id, COALESCE(email, ''), name, rank, created_at`,
 		u.ID, telegramID, name,
-	).Scan(&u.ID, &u.Email, &u.Name, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.Name, &u.Rank, &u.CreatedAt)
 	return u, mapError(err)
+}
+
+// EnsureTelegramAdmin makes sure the Telegram user exists and has the admin
+// rank (used for RANDAMU_TELEGRAM_ADMINS at startup and on admin login).
+func (s *Store) EnsureTelegramAdmin(ctx context.Context, telegramID int64) (domain.User, error) {
+	u := domain.User{ID: uuid.New(), TelegramID: &telegramID}
+	err := s.pool.QueryRow(ctx,
+		`INSERT INTO users (id, telegram_id, name, rank) VALUES ($1, $2, '', 'admin')
+		 ON CONFLICT (telegram_id) DO UPDATE SET rank = 'admin'
+		 RETURNING id, COALESCE(email, ''), name, rank, created_at`,
+		u.ID, telegramID,
+	).Scan(&u.ID, &u.Email, &u.Name, &u.Rank, &u.CreatedAt)
+	return u, mapError(err)
+}
+
+// SetUserRank changes the rank of a user.
+func (s *Store) SetUserRank(ctx context.Context, id uuid.UUID, rank string) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE users SET rank = $2 WHERE id = $1`, id, rank)
+	if err != nil {
+		return mapError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // ListUsers returns all users ordered by creation time.
 func (s *Store) ListUsers(ctx context.Context) ([]domain.User, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, COALESCE(email, ''), name, created_at, telegram_id
+		`SELECT id, COALESCE(email, ''), name, rank, created_at, telegram_id
 		 FROM users ORDER BY created_at`)
 	if err != nil {
 		return nil, mapError(err)
@@ -45,7 +71,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]domain.User, error) {
 	users := make([]domain.User, 0)
 	for rows.Next() {
 		var u domain.User
-		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.CreatedAt, &u.TelegramID); err != nil {
+		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.Rank, &u.CreatedAt, &u.TelegramID); err != nil {
 			return nil, mapError(err)
 		}
 		users = append(users, u)

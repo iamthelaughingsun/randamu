@@ -91,6 +91,11 @@ func (h *Handler) telegramAuth(w http.ResponseWriter, r *http.Request) {
 		httpapi.WriteError(w, http.StatusForbidden, "telegram user is not an admin")
 		return
 	}
+	if h.store != nil {
+		if _, err := h.store.EnsureTelegramAdmin(r.Context(), user.ID); err != nil {
+			h.log.Warn("ensure admin user rank", "user_id", user.ID, "error", err)
+		}
+	}
 	expires := time.Now().Add(telegramSessionTTL)
 	httpapi.WriteJSON(w, http.StatusOK, map[string]any{
 		"token":      h.tg.sessions.Issue(tgauth.RoleAdmin, user.ID, expires),

@@ -8,12 +8,21 @@ import (
 	"github.com/google/uuid"
 )
 
+// User ranks: regular contributors get 70% of their keys' capacity, premium
+// users and admins get unlimited inference.
+const (
+	RankUser    = "user"
+	RankPremium = "premium"
+	RankAdmin   = "admin"
+)
+
 // User is an account that owns client API keys and may have contributed
 // upstream API keys to the shared pool.
 type User struct {
 	ID         uuid.UUID `json:"id"`
 	Email      string    `json:"email"`
 	Name       string    `json:"name"`
+	Rank       string    `json:"rank"`
 	CreatedAt  time.Time `json:"created_at"`
 	TelegramID *int64    `json:"telegram_id,omitempty"`
 }
@@ -48,6 +57,25 @@ type ClientKeyUsage struct {
 	TokensThisMonth int64 `json:"tokens_this_month"`
 }
 
+// QuotaDecision is the result of the per-request quota check: either a
+// rejection reason, or the limits to apply (Unlimited skips all limits).
+type QuotaDecision struct {
+	Limits    ClientKeyLimits
+	Unlimited bool
+	Reason    string
+}
+
+// Entitlement is a user's inference share for the current UTC day.
+type Entitlement struct {
+	Rank             string `json:"rank"`
+	ContributedKeys  int    `json:"contributed_keys"`
+	CapacityToday    int64  `json:"capacity_today"`
+	EntitlementToday int64  `json:"entitlement_today"`
+	UsedToday        int64  `json:"used_today"`
+	RemainingToday   int64  `json:"remaining_today"`
+	Unlimited        bool   `json:"unlimited"`
+}
+
 // ClientIdentity is the authenticated caller behind a proxied request.
 type ClientIdentity struct {
 	KeyID  uuid.UUID
@@ -75,8 +103,11 @@ type Provider struct {
 	PathPrefix  string       `json:"path_prefix"`
 	Description string       `json:"description"`
 	Enabled     bool         `json:"enabled"`
-	CreatedAt   time.Time    `json:"created_at"`
-	UpdatedAt   time.Time    `json:"updated_at"`
+	// DefaultDailyTokens is the expected tokens/day one key of this provider
+	// can serve; 0 means unlimited/unknown.
+	DefaultDailyTokens int64     `json:"default_daily_tokens"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 // UpstreamKeyStatus describes the health of a pooled upstream key.
@@ -102,7 +133,10 @@ type UpstreamKey struct {
 	LastError           string            `json:"last_error,omitempty"`
 	ConsecutiveFailures int               `json:"consecutive_failures"`
 	TotalRequests       int64             `json:"total_requests"`
-	CreatedAt           time.Time         `json:"created_at"`
+	// DailyTokens is the per-key override of the provider capacity; 0 means
+	// the provider default applies.
+	DailyTokens int64     `json:"daily_tokens"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 // Key is a decrypted upstream key ready to be used for a request.

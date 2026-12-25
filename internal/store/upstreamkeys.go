@@ -9,34 +9,36 @@ import (
 	"randamu/internal/domain"
 )
 
-const providerColumns = `id, name, kind, base_url, path_prefix, description, enabled, created_at, updated_at`
+const providerColumns = `id, name, kind, base_url, path_prefix, description, enabled,
+	default_daily_tokens, created_at, updated_at`
 
 func scanProvider(row interface{ Scan(...any) error }) (domain.Provider, error) {
 	var p domain.Provider
 	err := row.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.PathPrefix,
-		&p.Description, &p.Enabled, &p.CreatedAt, &p.UpdatedAt)
+		&p.Description, &p.Enabled, &p.DefaultDailyTokens, &p.CreatedAt, &p.UpdatedAt)
 	return p, mapError(err)
 }
 
 // CreateProvider registers a new upstream provider.
 func (s *Store) CreateProvider(ctx context.Context, name string, kind domain.ProviderKind,
-	baseURL, pathPrefix, description string) (domain.Provider, error) {
+	baseURL, pathPrefix, description string, defaultDailyTokens int64) (domain.Provider, error) {
 
 	p := domain.Provider{
-		ID:          uuid.New(),
-		Name:        name,
-		Kind:        kind,
-		BaseURL:     baseURL,
-		PathPrefix:  pathPrefix,
-		Description: description,
-		Enabled:     true,
+		ID:                 uuid.New(),
+		Name:               name,
+		Kind:               kind,
+		BaseURL:            baseURL,
+		PathPrefix:         pathPrefix,
+		Description:        description,
+		Enabled:            true,
+		DefaultDailyTokens: defaultDailyTokens,
 	}
 	err := s.pool.QueryRow(ctx,
-		`INSERT INTO providers (id, name, kind, base_url, path_prefix, description)
-		 VALUES ($1, $2, $3, $4, $5, $6) RETURNING `+providerColumns,
-		p.ID, p.Name, p.Kind, p.BaseURL, p.PathPrefix, p.Description,
+		`INSERT INTO providers (id, name, kind, base_url, path_prefix, description, default_daily_tokens)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING `+providerColumns,
+		p.ID, p.Name, p.Kind, p.BaseURL, p.PathPrefix, p.Description, p.DefaultDailyTokens,
 	).Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.PathPrefix,
-		&p.Description, &p.Enabled, &p.CreatedAt, &p.UpdatedAt)
+		&p.Description, &p.Enabled, &p.DefaultDailyTokens, &p.CreatedAt, &p.UpdatedAt)
 	return p, mapError(err)
 }
 
@@ -68,17 +70,18 @@ func (s *Store) GetProvider(ctx context.Context, id uuid.UUID) (domain.Provider,
 // UpdateProvider changes the mutable fields of a provider. Nil arguments keep
 // the current value.
 func (s *Store) UpdateProvider(ctx context.Context, id uuid.UUID,
-	baseURL, pathPrefix, description *string, enabled *bool) (domain.Provider, error) {
+	baseURL, pathPrefix, description *string, enabled *bool, defaultDailyTokens *int64) (domain.Provider, error) {
 
 	return scanProvider(s.pool.QueryRow(ctx,
 		`UPDATE providers SET
-		   base_url    = COALESCE($2, base_url),
-		   path_prefix = COALESCE($3, path_prefix),
-		   description = COALESCE($4, description),
-		   enabled     = COALESCE($5, enabled),
-		   updated_at  = now()
+		   base_url             = COALESCE($2, base_url),
+		   path_prefix          = COALESCE($3, path_prefix),
+		   description          = COALESCE($4, description),
+		   enabled              = COALESCE($5, enabled),
+		   default_daily_tokens = COALESCE($6, default_daily_tokens),
+		   updated_at           = now()
 		 WHERE id = $1 RETURNING `+providerColumns,
-		id, baseURL, pathPrefix, description, enabled))
+		id, baseURL, pathPrefix, description, enabled, defaultDailyTokens))
 }
 
 // DeleteProvider removes a provider together with its keys.
@@ -94,30 +97,30 @@ func (s *Store) DeleteProvider(ctx context.Context, id uuid.UUID) error {
 }
 
 const upstreamKeyColumns = `id, provider_id, owner_user_id, label, key_fingerprint, status,
-	cooldown_until, last_used_at, last_error, consecutive_failures, total_requests, created_at`
+	cooldown_until, last_used_at, last_error, consecutive_failures, total_requests, daily_tokens, created_at`
 
 func scanUpstreamKey(row interface{ Scan(...any) error }) (domain.UpstreamKey, error) {
 	var k domain.UpstreamKey
 	err := row.Scan(&k.ID, &k.ProviderID, &k.OwnerUserID, &k.Label, &k.Fingerprint, &k.Status,
 		&k.CooldownUntil, &k.LastUsedAt, &k.LastError, &k.ConsecutiveFailures,
-		&k.TotalRequests, &k.CreatedAt)
+		&k.TotalRequests, &k.DailyTokens, &k.CreatedAt)
 	return k, mapError(err)
 }
 
 // CreateUpstreamKey stores an encrypted upstream key. The caller is responsible
 // for encrypting it; only the fingerprint is searchable.
 func (s *Store) CreateUpstreamKey(ctx context.Context, providerID uuid.UUID, owner *uuid.UUID,
-	label string, ciphertext []byte, fingerprint string) (domain.UpstreamKey, error) {
+	label string, ciphertext []byte, fingerprint string, dailyTokens int64) (domain.UpstreamKey, error) {
 
 	k := domain.UpstreamKey{ID: uuid.New(), ProviderID: providerID, OwnerUserID: owner,
-		Label: label, Fingerprint: fingerprint}
+		Label: label, Fingerprint: fingerprint, DailyTokens: dailyTokens}
 	err := s.pool.QueryRow(ctx,
-		`INSERT INTO upstream_keys (id, provider_id, owner_user_id, label, key_ciphertext, key_fingerprint)
-		 VALUES ($1, $2, $3, $4, $5, $6) RETURNING `+upstreamKeyColumns,
-		k.ID, k.ProviderID, k.OwnerUserID, k.Label, ciphertext, k.Fingerprint,
+		`INSERT INTO upstream_keys (id, provider_id, owner_user_id, label, key_ciphertext, key_fingerprint, daily_tokens)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING `+upstreamKeyColumns,
+		k.ID, k.ProviderID, k.OwnerUserID, k.Label, ciphertext, k.Fingerprint, k.DailyTokens,
 	).Scan(&k.ID, &k.ProviderID, &k.OwnerUserID, &k.Label, &k.Fingerprint, &k.Status,
 		&k.CooldownUntil, &k.LastUsedAt, &k.LastError, &k.ConsecutiveFailures,
-		&k.TotalRequests, &k.CreatedAt)
+		&k.TotalRequests, &k.DailyTokens, &k.CreatedAt)
 	return k, mapError(err)
 }
 
@@ -142,6 +145,46 @@ func (s *Store) ListUpstreamKeys(ctx context.Context, providerID *uuid.UUID) ([]
 		keys = append(keys, k)
 	}
 	return keys, mapError(rows.Err())
+}
+
+// ListUserUpstreamKeys returns the keys contributed by one user.
+func (s *Store) ListUserUpstreamKeys(ctx context.Context, userID uuid.UUID) ([]domain.UpstreamKey, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT `+upstreamKeyColumns+` FROM upstream_keys
+		 WHERE owner_user_id = $1 ORDER BY created_at DESC`, userID)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer rows.Close()
+
+	keys := make([]domain.UpstreamKey, 0)
+	for rows.Next() {
+		k, err := scanUpstreamKey(rows)
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, k)
+	}
+	return keys, mapError(rows.Err())
+}
+
+// GetUserUpstreamKey returns one contributed key owned by the user.
+func (s *Store) GetUserUpstreamKey(ctx context.Context, userID, id uuid.UUID) (domain.UpstreamKey, error) {
+	return scanUpstreamKey(s.pool.QueryRow(ctx,
+		`SELECT `+upstreamKeyColumns+` FROM upstream_keys WHERE id = $1 AND owner_user_id = $2`, id, userID))
+}
+
+// DeleteUserUpstreamKey removes a contributed key owned by the user.
+func (s *Store) DeleteUserUpstreamKey(ctx context.Context, userID, id uuid.UUID) error {
+	tag, err := s.pool.Exec(ctx,
+		`DELETE FROM upstream_keys WHERE id = $1 AND owner_user_id = $2`, id, userID)
+	if err != nil {
+		return mapError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // SetUpstreamKeyStatus changes the administrative status of a pooled key and
@@ -240,4 +283,124 @@ func (s *Store) MarkKeyInvalid(ctx context.Context, id uuid.UUID, message string
 		 SET status = 'invalid', cooldown_until = NULL, last_error = $2, updated_at = now()
 		 WHERE id = $1`, id, message)
 	return mapError(err)
+}
+
+// UpstreamKeyTokensToday returns the tokens served by one upstream key since
+// the current UTC day started.
+func (s *Store) UpstreamKeyTokensToday(ctx context.Context, keyID uuid.UUID) (int64, error) {
+	var tokens int64
+	err := s.pool.QueryRow(ctx,
+		`SELECT coalesce(sum(total_tokens), 0) FROM request_log
+		 WHERE upstream_key_id = $1
+		   AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`,
+		keyID).Scan(&tokens)
+	return tokens, mapError(err)
+}
+
+// RecordQuotaHit notes that an upstream key hit its quota (429): the tokens it
+// served today become its observed daily capacity.
+func (s *Store) RecordQuotaHit(ctx context.Context, keyID uuid.UUID) error {
+	tokens, err := s.UpstreamKeyTokensToday(ctx, keyID)
+	if err != nil {
+		return err
+	}
+	_, err = s.pool.Exec(ctx,
+		`INSERT INTO upstream_key_daily (key_id, day, tokens, quota_hits, capacity)
+		 VALUES ($1, (now() AT TIME ZONE 'UTC')::date, $2, 1, $2)
+		 ON CONFLICT (key_id, day) DO UPDATE
+		 SET tokens = EXCLUDED.tokens,
+		     quota_hits = upstream_key_daily.quota_hits + 1,
+		     capacity = GREATEST(upstream_key_daily.capacity, EXCLUDED.capacity)`,
+		keyID, tokens)
+	return mapError(err)
+}
+
+// UpstreamKeyCapacityToday returns the observed capacity of a key today (0 if
+// no quota hit has been observed yet).
+func (s *Store) UpstreamKeyCapacityToday(ctx context.Context, keyID uuid.UUID) (int64, error) {
+	var capacity int64
+	err := s.pool.QueryRow(ctx,
+		`SELECT capacity FROM upstream_key_daily
+		 WHERE key_id = $1 AND day = (now() AT TIME ZONE 'UTC')::date`, keyID).Scan(&capacity)
+	if err != nil {
+		if mapError(err) == ErrNotFound {
+			return 0, nil
+		}
+		return 0, mapError(err)
+	}
+	return capacity, nil
+}
+
+// UserEntitlement computes a user's inference share for the current UTC day.
+// Regular users get 70% of the capacity of their active contributed keys; the
+// rest goes to the shared pool. Premium users and admins are unlimited.
+func (s *Store) UserEntitlement(ctx context.Context, userID uuid.UUID) (domain.Entitlement, error) {
+	var rank string
+	if err := s.pool.QueryRow(ctx, `SELECT rank FROM users WHERE id = $1`, userID).Scan(&rank); err != nil {
+		return domain.Entitlement{}, mapError(err)
+	}
+	e := domain.Entitlement{Rank: rank}
+	if rank == domain.RankPremium || rank == domain.RankAdmin {
+		e.Unlimited = true
+		return e, nil
+	}
+
+	rows, err := s.pool.Query(ctx,
+		`SELECT k.id,
+		        COALESCE(d.capacity, 0),
+		        k.daily_tokens,
+		        p.default_daily_tokens
+		 FROM upstream_keys k
+		 JOIN providers p ON p.id = k.provider_id
+		 LEFT JOIN upstream_key_daily d
+		   ON d.key_id = k.id AND d.day = (now() AT TIME ZONE 'UTC')::date
+		 WHERE k.owner_user_id = $1 AND k.status = 'active'`, userID)
+	if err != nil {
+		return e, mapError(err)
+	}
+	defer rows.Close()
+
+	unlimited := false
+	for rows.Next() {
+		var keyID uuid.UUID
+		var observed, keyCap, providerCap int64
+		if err := rows.Scan(&keyID, &observed, &keyCap, &providerCap); err != nil {
+			return e, mapError(err)
+		}
+		e.ContributedKeys++
+		capacity := observed
+		if capacity == 0 {
+			capacity = keyCap
+		}
+		if capacity == 0 {
+			capacity = providerCap
+		}
+		if capacity == 0 {
+			unlimited = true
+			continue
+		}
+		e.CapacityToday += capacity
+	}
+	if err := rows.Err(); err != nil {
+		return e, mapError(err)
+	}
+	if unlimited {
+		e.Unlimited = true
+		return e, nil
+	}
+	e.EntitlementToday = e.CapacityToday * 70 / 100
+
+	if err := s.pool.QueryRow(ctx,
+		`SELECT coalesce(sum(l.total_tokens), 0)
+		 FROM request_log l
+		 JOIN client_keys c ON c.id = l.client_key_id
+		 WHERE c.user_id = $1
+		   AND l.created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`,
+		userID).Scan(&e.UsedToday); err != nil {
+		return e, mapError(err)
+	}
+	if e.UsedToday < e.EntitlementToday {
+		e.RemainingToday = e.EntitlementToday - e.UsedToday
+	}
+	return e, nil
 }

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api } from "./api";
 import { formatNumber, formatTime, shortID, type AppCtx } from "./ctx";
-import type { Provider, UpstreamKey } from "./types";
+import type { Provider, UpstreamKey, User } from "./types";
 
 export default function UpstreamKeys({ ctx }: { ctx: AppCtx }) {
 	const [keys, setKeys] = useState<UpstreamKey[]>([]);
 	const [providers, setProviders] = useState<Provider[]>([]);
+	const [users, setUsers] = useState<User[]>([]);
 	const [filter, setFilter] = useState("");
 	const [form, setForm] = useState({ provider_id: "", api_key: "", label: "" });
 	const [busy, setBusy] = useState(false);
@@ -19,6 +20,7 @@ export default function UpstreamKeys({ ctx }: { ctx: AppCtx }) {
 	}, [ctx, filter]);
 
 	useEffect(() => {
+		void ctx.wrap(() => api<User[]>("/users")).then((list) => list && setUsers(list));
 		void ctx.wrap(() => api<Provider[]>("/providers")).then((list) => {
 			if (list) {
 				setProviders(list);
@@ -67,6 +69,17 @@ export default function UpstreamKeys({ ctx }: { ctx: AppCtx }) {
 
 	function providerName(id: string): string {
 		return providers.find((p) => p.id === id)?.name ?? shortID(id);
+	}
+
+	function ownerName(id?: string): string {
+		if (!id) {
+			return "админ";
+		}
+		const u = users.find((item) => item.id === id);
+		if (!u) {
+			return shortID(id);
+		}
+		return u.name || u.email || (u.telegram_id ? `tg:${u.telegram_id}` : shortID(u.id));
 	}
 
 	return (
@@ -141,6 +154,7 @@ export default function UpstreamKeys({ ctx }: { ctx: AppCtx }) {
 					<thead>
 						<tr>
 							<th>Провайдер</th>
+							<th>Владелец</th>
 							<th>Label</th>
 							<th>Fingerprint</th>
 							<th>Статус</th>
@@ -155,6 +169,7 @@ export default function UpstreamKeys({ ctx }: { ctx: AppCtx }) {
 						{keys.map((k) => (
 							<tr key={k.id}>
 								<td>{providerName(k.provider_id)}</td>
+								<td>{ownerName(k.owner_user_id)}</td>
 								<td>{k.label || "—"}</td>
 								<td className="font-mono text-xs">{k.fingerprint.slice(0, 12)}…</td>
 								<td>
@@ -197,7 +212,7 @@ export default function UpstreamKeys({ ctx }: { ctx: AppCtx }) {
 						))}
 						{keys.length === 0 && (
 							<tr>
-								<td colSpan={9} className="opacity-60">
+								<td colSpan={10} className="opacity-60">
 									Ключей нет
 								</td>
 							</tr>

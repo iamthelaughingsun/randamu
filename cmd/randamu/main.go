@@ -116,7 +116,12 @@ func run() error {
 		BotToken: cfg.TelegramAdminBotToken,
 		AdminIDs: cfg.TelegramAdminIDs,
 	})
-	userHandler := userapi.New(st, cfg.AdminToken, cfg.TelegramBotToken, logger)
+	userHandler := userapi.New(st, box, cfg.AdminToken, cfg.TelegramBotToken, logger)
+	for _, adminID := range cfg.TelegramAdminIDs {
+		if _, err := st.EnsureTelegramAdmin(ctx, adminID); err != nil {
+			logger.Warn("ensure telegram admin user", "telegram_id", adminID, "error", err)
+		}
+	}
 
 	// Host-based routing:
 	//   randamu.crssr.ru          — сайт (и /admin/v1 для совместимости)

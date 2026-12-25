@@ -45,11 +45,12 @@ type KeyManager interface {
 	ForgetResource(ctx context.Context, resourceName string)
 }
 
-// QuotaChecker enforces per-client-key request and token quotas.
+// QuotaChecker enforces per-client-key request and token quotas as well as
+// the user's daily inference share.
 type QuotaChecker interface {
-	// CheckQuota returns the key's limits and an empty reason when the
-	// request is allowed, or a human-readable reason when it is over quota.
-	CheckQuota(ctx context.Context, keyID uuid.UUID) (domain.ClientKeyLimits, string, error)
+	// CheckQuota returns the decision for the key: either a rejection reason,
+	// or the limits to apply (Unlimited skips all limits).
+	CheckQuota(ctx context.Context, keyID uuid.UUID) (domain.QuotaDecision, error)
 }
 
 // Router resolves a request path to a provider and the upstream path.
@@ -198,14 +199,16 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rpm := 0
+	unlimited := false
 	if p.quotas != nil {
-		limits, reason, err := p.quotas.CheckQuota(r.Context(), identity.KeyID)
+		decision, err := p.quotas.CheckQuota(r.Context(), identity.KeyID)
 		if err != nil {
 			// A quota lookup failure must not take the proxy down.
 			p.log.Warn("quota check failed", "request_id", requestID, "error", err)
 		} else {
-			rpm = limits.RPM
-			if reason != "" {
+			rpm = decision.Limits.RPM
+			unlimited = decision.Unlimited
+			if decision.Reason != "" {
 				keyID := identity.KeyID
 				p.audit.Record(domain.AuditEntry{
 					RequestID:   requestID,
@@ -215,15 +218,15 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					Model:       modelFromPath(r.URL.Path),
 					StatusCode:  http.StatusTooManyRequests,
 					LatencyMS:   int(p.now().Sub(start).Milliseconds()),
-					Error:       reason,
+					Error:       decision.Reason,
 					CreatedAt:   p.now(),
 				})
-				httpapi.WriteError(w, http.StatusTooManyRequests, reason)
+				httpapi.WriteError(w, http.StatusTooManyRequests, decision.Reason)
 				return
 			}
 		}
 	}
-	if p.limiter != nil && !p.limiter.Allow(identity.KeyID, rpm) {
+	if !unlimited && p.limiter != nil && !p.limiter.Allow(identity.KeyID, rpm) {
 		httpapi.WriteError(w, http.StatusTooManyRequests, "rate limit exceeded")
 		return
 	}
