@@ -27,7 +27,7 @@ services:
         condition: service_healthy
     environment:
       RANDAMU_ADDR: ":8080"
-      RANDAMU_DATABASE_URL: "postgres://randamu:***@postgres:5432/randamu?sslmode=disable"
+      RANDAMU_DATABASE_URL: "postgres://randamu:${POSTGRES_PASSWORD}@postgres:5432/randamu?sslmode=disable"
       RANDAMU_ADMIN_TOKEN: ${RANDAMU_ADMIN_TOKEN:?set in .env}
       RANDAMU_ENCRYPTION_KEY: ${RANDAMU_ENCRYPTION_KEY:?set in .env}
       RANDAMU_LOG_LEVEL: ${RANDAMU_LOG_LEVEL:-info}
