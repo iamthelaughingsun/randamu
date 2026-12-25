@@ -1,60 +1,13 @@
-.user-app {
-  min-height: 100dvh;
-  padding-bottom: calc(6rem + env(safe-area-inset-bottom));
-  background: #08090a;
-  color: #f4f4f5;
-  color-scheme: dark;
+.login-widget {
+  min-height: 44px;
 }
-.user-app main { padding-bottom: 2rem; }
-.user-app .card { background: #141517; color: #f4f4f5; border: 1px solid #303236; border-radius: 1.15rem; box-shadow: none; }
-.user-app-header { padding-top: env(safe-area-inset-top); background: #0c0d0f; border-bottom: 1px solid #303236; }
-.user-app-toolbar { max-width: 42rem; margin: auto; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: .75rem; padding: .8rem 1rem; }
-.user-app-toolbar > div:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
-.brand-name { display: inline-flex; align-items: center; gap: .4rem; color: #fff; letter-spacing: -.04em; }
-.brand-robot { width: 2.2rem; height: 2.2rem; object-fit: contain; }
-.user-app [role="tablist"] { position: fixed; z-index: 20; left: 0; right: 0; bottom: 0; display: flex; justify-content: center; gap: .25rem; padding: .45rem max(1rem, env(safe-area-inset-right)) calc(.45rem + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left)); background: rgba(25, 26, 29, .92); border-top: 1px solid #52545a; box-shadow: 0 -8px 28px #0006; backdrop-filter: blur(20px) saturate(130%); -webkit-backdrop-filter: blur(20px) saturate(130%); }
-.user-app [role="tab"] { flex: 1; max-width: 13rem; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .1rem; color: #bec0c5; min-height: 54px; border-radius: .75rem; padding: .25rem .4rem; font-size: .72rem; font-weight: 700; }
-.user-app [role="tab"] span { font-size: 1.35rem; line-height: 1.1; }
-.user-app [role="tab"][aria-selected="true"] { color: #fff; background: #404247; }
-.user-app .preset-filled { background: #e8e9eb; color: #101113; }
-.user-app .preset-tonal { color: #f3f4f5; background: #292b2e; }
-.user-app .preset-filled-success-500 { background: #153b2a; color: #9ce8b6; border-color: #347652; }
-.user-app .preset-filled-error-500 { background: #4a2024; color: #ffb6b9; border-color: #a34a52; }
-.user-app .preset-outlined-error-500, .user-app .text-error-500, .flow-panel .flow-error { color: #ffadb2; }
-.user-app .text-warning-500 { color: #f2cf89; }
-.user-app .btn { min-height: 40px; }
-.user-app button:disabled { opacity: .5; cursor: not-allowed; }
-.user-app .input, .user-app .textarea, .user-app .select { color: #fff; background: #0d0e10; border: 1px solid #55585f; border-radius: .75rem; min-height: 48px; font-size: 16px; }
-.user-app .input::placeholder, .user-app .textarea::placeholder { color: #a7aab0; }
-.user-app :focus-visible { outline: 3px solid #a9c9ff; outline-offset: 3px; }
-.chat-card { min-height: min(65vh, 570px); }
-.chat-heading { display: flex; align-items: center; gap: .7rem; }
-.chat-heading h2 { font-size: 1rem; line-height: 1.2; }
-.chat-heading p { font-size: .75rem; color: #b6b8bd; margin-top: .2rem; }
-.chat-messages { flex: 1; padding: .5rem .25rem; overflow-wrap: anywhere; }
-.chat-message { line-height: 1.5; }
-.chat-welcome { min-height: 15rem; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 1.25rem .5rem; }
-.chat-mascot { width: 5rem; height: 5rem; object-fit: contain; margin-bottom: .75rem; image-rendering: pixelated; }
-.chat-welcome h3 { font-size: 1.35rem; font-weight: 700; letter-spacing: -.025em; }
-.chat-welcome p { max-width: 23rem; margin-top: .5rem; color: #b6b8bd; font-size: .875rem; line-height: 1.5; }
-.chat-composer { border: 1px solid #55585f; border-radius: 1rem; padding: .4rem; background: #0d0e10; }
-.chat-composer .textarea { border: 0; background: transparent; resize: vertical; box-shadow: none; }
-.chat-composer .btn { min-height: 48px; }
-.chat-hint { color: #b6b8bd; font-size: .72rem; }
-.files-card h2 { font-size: 1rem; }
-.contribution-flow { background: #1c1e20; border: 1px solid #34363a; border-radius: 1rem; padding: 1.1rem; }
-.flow-progress { color: #b6b8bd; font-size: .75rem; font-weight: 700; }
-.flow-panel { display: grid; gap: .9rem; padding-top: 1rem; }
-.flow-panel h3 { font-size: 1.35rem; line-height: 1.25; font-weight: 700; }
-.flow-panel p { color: #c9cbd0; font-size: .9rem; line-height: 1.5; }
-.flow-robot { display: block; width: 5rem; height: 5rem; object-fit: contain; }
-.provider-list { display: grid; gap: .65rem; }
-.provider-option { display: flex; justify-content: space-between; align-items: center; gap: 1rem; min-height: 58px; text-align: left; background: #292b2e; border: 1px solid #4b4e53; border-radius: .75rem; padding: .8rem 1rem; color: #f4f4f5; }
-.provider-option span, .flow-back { color: #c7d9f6; font-size: .85rem; }
-.flow-back { width: fit-content; font-weight: 700; min-height: 44px; }
-.flow-primary { background: #e8e9eb; color: #101113; border-radius: .7rem; min-height: 48px; padding: .75rem 1rem; font-weight: 700; }
-.flow-panel .flow-note { font-size: .78rem; }
-.flow-success { justify-items: start; }
-@media (max-width: 360px) { .user-app-toolbar { gap: .35rem; } .user-app-toolbar .btn { font-size: .7rem; padding-inline: .5rem; } .chat-composer .btn { font-size: .75rem; padding-inline: .6rem; } }
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) { .user-app [role="tablist"] { background: #18191b; backdrop-filter: none; -webkit-backdrop-filter: none; border-color: #aaa; } }
-@media (prefers-reduced-motion: reduce) { .user-app *, .user-app *::before, .user-app *::after { animation: none !important; scroll-behavior: auto !important; transition-duration: 0s !important; } }
+
+/* @tailwindcss/forms adds borders/backgrounds to raw inputs; Kokonut's chat
+   components style the wrapper capsule instead, so strip them inside chat. */
+[data-state] input,
+[data-state] textarea {
+  border-width: 0;
+  background-color: transparent;
+  box-shadow: none;
+  outline: none;
+}

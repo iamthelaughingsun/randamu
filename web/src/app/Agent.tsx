@@ -1,17 +1,21 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import Mascot from "./Mascot";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Download, FileText, RefreshCw, Trash2 } from "lucide-react";
+import AIChat, { type ChatMessage, type ChatStatus } from "@/components/kokonutui/ai-chat";
+import AISuggestions, { type Suggestion } from "@/components/kokonutui/ai-suggestions";
 import { agentApi, downloadAgentFile } from "./api";
-
-interface Message {
-	role: "user" | "assistant";
-	text: string;
-}
 
 interface AgentFile {
 	path: string;
 	size: number;
 	mtime: number;
 }
+
+const SUGGESTIONS: Suggestion[] = [
+	{ text: "Сделай презентацию про космос в pptx" },
+	{ text: "Собери PDF-отчёт с графиками" },
+	{ text: "Напиши программу на Python и пришли zip" },
+	{ text: "Сделай таблицу расходов в xlsx" },
+];
 
 function fmtSize(bytes: number): string {
 	if (bytes < 1024) {
@@ -24,12 +28,15 @@ function fmtSize(bytes: number): string {
 }
 
 export default function Agent() {
-	const [messages, setMessages] = useState<Message[]>([]);
-	const [input, setInput] = useState("");
-	const [busy, setBusy] = useState(false);
+	const [messages, setMessages] = useState<ChatMessage[]>([]);
+	const [status, setStatus] = useState<ChatStatus>("ready");
 	const [error, setError] = useState("");
 	const [files, setFiles] = useState<AgentFile[]>([]);
-	const endRef = useRef<HTMLDivElement | null>(null);
+	const abortRef = useRef<AbortController | null>(null);
+	const busyRef = useRef(false);
+	const seqRef = useRef(0);
+
+	const nextId = useCallback(() => `m${++seqRef.current}`, []);
 
 	const loadFiles = useCallback(async () => {
 		try {
@@ -44,42 +51,74 @@ export default function Agent() {
 		void loadFiles();
 	}, [loadFiles]);
 
-	useEffect(() => {
-		endRef.current?.scrollIntoView({ block: "end" });
-	}, [messages, busy]);
+	const run = useCallback(
+		async (text: string, appendUser = true) => {
+			const prompt = text.trim();
+			if (!prompt || busyRef.current) {
+				return;
+			}
+			setError("");
+			if (appendUser) {
+				setMessages((list) => [...list, { id: nextId(), role: "user", text: prompt }]);
+			}
+			busyRef.current = true;
+			setStatus("submitted");
+			const ctrl = new AbortController();
+			abortRef.current = ctrl;
+			try {
+				const resp = await agentApi<{ reply: string }>("/chat", {
+					method: "POST",
+					body: JSON.stringify({ message: prompt, conversation_id: "main" }),
+					signal: ctrl.signal,
+				});
+				setMessages((list) => [...list, { id: nextId(), role: "assistant", text: resp.reply }]);
+				setStatus("ready");
+				void loadFiles();
+			} catch (err) {
+				if ((err as Error).name === "AbortError") {
+					setStatus("ready");
+					return;
+				}
+				setError(err instanceof Error ? err.message : String(err));
+				setStatus("error");
+			} finally {
+				busyRef.current = false;
+				abortRef.current = null;
+			}
+		},
+		[loadFiles, nextId],
+	);
 
-	async function send(e: FormEvent) {
-		e.preventDefault();
-		const text = input.trim();
-		if (!text || busy) {
-			return;
-		}
-		setError("");
-		setInput("");
-		setMessages((list) => [...list, { role: "user", text }]);
-		setBusy(true);
-		try {
-			const resp = await agentApi<{ reply: string }>("/chat", {
-				method: "POST",
-				body: JSON.stringify({ message: text, conversation_id: "main" }),
-			});
-			setMessages((list) => [...list, { role: "assistant", text: resp.reply || "(пустой ответ)" }]);
-			void loadFiles();
-		} catch (err) {
-			setError(err instanceof Error ? err.message : String(err));
-		} finally {
-			setBusy(false);
-		}
-	}
+	const stop = useCallback(() => {
+		abortRef.current?.abort();
+	}, []);
+
+	const retry = useCallback(
+		(id: string) => {
+			const idx = messages.findIndex((m) => m.id === id && m.role === "assistant");
+			if (idx <= 0) {
+				return;
+			}
+			const previous = messages[idx - 1];
+			if (previous.role !== "user") {
+				return;
+			}
+			setMessages((list) => list.slice(0, idx));
+			void run(previous.text, false);
+		},
+		[messages, run],
+	);
 
 	async function reset() {
 		if (!confirm("Очистить историю чата?")) {
 			return;
 		}
+		stop();
 		try {
 			await agentApi("/reset", { method: "POST", body: JSON.stringify({ conversation_id: "main" }) });
 			setMessages([]);
 			setError("");
+			setStatus("ready");
 		} catch (err) {
 			setError(err instanceof Error ? err.message : String(err));
 		}
@@ -94,94 +133,85 @@ export default function Agent() {
 	}
 
 	return (
-		<div className="space-y-4">
-			<section className="chat-card card preset-filled-surface-100-900 flex flex-col gap-3 p-4">
-				<div className="flex items-center justify-between gap-2">
-					<div className="chat-heading"><div><h2 className="h4">Агент</h2><p>Чат и файлы</p></div></div>
-					<button type="button" className="btn btn-sm preset-tonal" disabled={busy || messages.length === 0} onClick={() => void reset()}>
-						Очистить чат
-					</button>
+		<div className="flex h-full min-h-0 flex-col">
+			<div className="flex items-center justify-between gap-2 pb-2">
+				<div className="flex items-center gap-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">
+					<span className="relative flex size-2" aria-hidden="true">
+						<span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-60" />
+						<span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
+					</span>
+					Агент
+					<span className="hidden text-xs font-normal text-zinc-500 sm:inline">готов помочь</span>
 				</div>
+				<button
+					type="button"
+					className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 disabled:pointer-events-none disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+					disabled={messages.length === 0}
+					onClick={() => void reset()}
+				>
+					<Trash2 className="size-3.5" />
+					Очистить
+				</button>
+			</div>
 
-				<div className="chat-messages max-h-[55vh] min-h-40 space-y-3 overflow-y-auto pr-1" aria-live="polite" aria-label="Сообщения чата">
-					{messages.length === 0 && (
-						<div className="chat-welcome"><Mascot className="chat-mascot" /><h3>Чем помочь?</h3><p>Задайте вопрос или опишите задачу. Файлы, созданные агентом, появятся ниже.</p></div>
-					)}
-					{messages.map((m, i) => (
-						<div
-							key={i}
-							aria-label={m.role === "user" ? "Вы" : "Агент"}
-							className={`chat-message rounded-container max-w-[92%] p-3 text-sm whitespace-pre-wrap ${
-								m.role === "user" ? "ml-auto preset-filled" : "preset-tonal"
-							}`}
-						>
-							{m.text}
+			{error && (
+				<div
+					role="alert"
+					className="mb-2 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300"
+				>
+					{error}
+				</div>
+			)}
+
+			<div className="min-h-0 flex-1 overflow-hidden">
+				{messages.length === 0 ? (
+					<AISuggestions
+						suggestions={SUGGESTIONS}
+						greeting="Чем помочь?"
+						placeholder="Спросите что угодно…"
+						onSend={(text) => void run(text)}
+						className="min-h-full max-w-none justify-end"
+					/>
+				) : (
+					<AIChat
+						messages={messages}
+						status={status}
+						onSend={(text) => void run(text)}
+						onStop={stop}
+						onRetry={retry}
+						placeholder="Спросите что угодно…"
+						className="h-full max-w-none"
+					/>
+				)}
+			</div>
+
+			{files.length > 0 && (
+				<div className="mt-2 max-h-32 shrink-0 space-y-1 overflow-y-auto rounded-xl border border-zinc-200 bg-zinc-50 p-2 dark:border-white/10 dark:bg-white/[0.03]">
+					<div className="flex items-center justify-between px-1 text-[11px] uppercase tracking-wide text-zinc-500">
+						<span>Файлы</span>
+						<button type="button" aria-label="Обновить файлы" onClick={() => void loadFiles()}>
+							<RefreshCw className="size-3" />
+						</button>
+					</div>
+					{files.map((f) => (
+						<div key={f.path} className="flex items-center justify-between gap-2 rounded-lg px-1.5 py-1 text-xs">
+							<span className="flex min-w-0 items-center gap-1.5 text-zinc-700 dark:text-zinc-300">
+								<FileText className="size-3.5 shrink-0" />
+								<span className="truncate">{f.path}</span>
+								<span className="shrink-0 text-zinc-400">{fmtSize(f.size)}</span>
+							</span>
+							<button
+								type="button"
+								className="shrink-0 rounded-full p-1 text-zinc-500 transition-colors hover:bg-zinc-200 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+								aria-label={`Скачать ${f.path}`}
+								onClick={() => void download(f.path)}
+							>
+								<Download className="size-3.5" />
+							</button>
 						</div>
 					))}
-					{busy && (
-						<div className="rounded-container max-w-[92%] p-3 text-sm preset-tonal">
-							<span className="opacity-60">Агент думает…</span>
-						</div>
-					)}
-					<div ref={endRef} />
 				</div>
-
-				{error && <p className="text-sm text-error-500" role="alert">{error}</p>}
-
-				<form className="chat-composer flex items-end gap-2" onSubmit={send}>
-					<textarea
-						className="textarea min-h-12 flex-1"
-						rows={2}
-						placeholder="Спросите что угодно..."
-						aria-label="Сообщение агенту"
-						value={input}
-						onChange={(e) => setInput(e.target.value)}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-								e.preventDefault();
-								void send(e);
-							}
-						}}
-					/>
-					<button type="submit" className="btn preset-filled" disabled={busy || !input.trim()}>
-						{busy ? "…" : "Отправить"}
-					</button>
-				</form>
-				<p className="chat-hint">Enter — отправить · Shift + Enter — новая строка</p>
-			</section>
-
-			<section className="files-card card preset-filled-surface-100-900 space-y-3 p-4">
-				<div className="flex items-center justify-between gap-2">
-					<h2 className="h4">Файлы</h2>
-					<button type="button" className="btn btn-sm preset-tonal" onClick={() => void loadFiles()}>
-						Обновить
-					</button>
-				</div>
-				{files.length === 0 ? (
-					<p className="text-sm opacity-60">Пока пусто — попросите агента сделать документ или архив.</p>
-				) : (
-					<ul className="space-y-2">
-						{files.map((f) => (
-							<li
-								key={f.path}
-								className="rounded-container flex flex-wrap items-center justify-between gap-2 preset-tonal p-3"
-							>
-								<div className="min-w-0">
-									<div className="truncate text-sm font-semibold">{f.path}</div>
-									<div className="text-xs opacity-60">{fmtSize(f.size)}</div>
-								</div>
-								<button
-									type="button"
-									className="btn btn-xs preset-filled"
-									onClick={() => void download(f.path)}
-								>
-									Скачать
-								</button>
-							</li>
-						))}
-					</ul>
-				)}
-			</section>
+			)}
 		</div>
 	);
 }
