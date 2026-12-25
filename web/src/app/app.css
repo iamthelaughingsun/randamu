@@ -184,11 +184,13 @@ dialog::backdrop { background: #070611a6; }
 .account-info { display: flex; align-items: center; gap: 12px; }
 .account-info small { display: block; font: 12px var(--mono); color: var(--accent); }
 
-@keyframes blink { 0%, 88%, 95%, 100% { transform: scaleY(1); } 91% { transform: scaleY(.1); } }
-.hero-eye { transform-origin: 19px 16px; animation: blink 4.5s steps(2) infinite; }
-.hero-sprite.seated .hero-torso { animation: breathe 3.3s steps(2) infinite; }
+@keyframes blink { 0%, 94% { opacity: 1; } 90% { opacity: 0; } }
+.hero-eye { animation: blink 4.5s step-end infinite; }
+.hero-sprite.fireside .cat-head { animation: breathe 3.3s step-end infinite; }
 @keyframes breathe { 0%, 80%, 100% { transform: translateY(0); } 36% { transform: translateY(1px); } }
 .hero-sprite .aura { animation: sparkle 2.5s steps(4) infinite; }
+.cat-tail { animation: tail-swish 3.8s step-end infinite; }
+@keyframes tail-swish { 0%, 38%, 83% { transform: none; } 27%, 76% { transform: translateY(-1px); } }
 @keyframes bob { 0%, 100% { translate: 0 -3px; } 50% { translate: 0 3px; } }
 .waiting .hero-sprite { animation: bob .8s steps(4) infinite; }
 .desktop.still *, .desktop.still *::before, .desktop.still *::after { animation: none !important; transition: none !important; }

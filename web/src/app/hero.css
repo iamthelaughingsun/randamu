@@ -8,7 +8,7 @@
 	background:var(--panel); border:1px solid var(--line); border-radius:7px; box-shadow:0 4px #07071340; overflow:hidden;
 }
 .hero-card .scene { height:clamp(220px,32cqi,335px); }
-.hero-card .scene .hero-sprite { position:absolute; bottom:15%; width:56cqh; height:56cqh; left:50%; transform:translateX(-50%); }
+.hero-card .scene .hero-sprite { left:calc(var(--cx) - 24 * var(--px)); }
 .hero-lvl, .hero-try {
 	position:absolute; top:14px; padding:4px 10px; font:600 13px var(--mono); background:var(--panel);
 	border:1px solid var(--line); border-radius:4px;
@@ -54,9 +54,9 @@
 .hero-class small, .gear-list small { display:block; font-weight:400; }
 .hero-options { display:grid; gap:9px; }
 .hero-option { display:grid; align-items:center; grid-template-columns:26% minmax(0,1fr); font-size:14px; }
-.hair-picker { display:flex; align-items:center; justify-content:space-between; background:var(--bg); border:1px solid var(--line); border-radius:4px; margin-inline:2px; font-size:13px; }
-.hair-picker button { padding:9px; color:var(--accent); }
-.hair-picker button:hover { background:var(--hover); }
+.coat-picker { display:flex; align-items:center; justify-content:space-between; background:var(--bg); border:1px solid var(--line); border-radius:4px; margin-inline:2px; font-size:13px; }
+.coat-picker button { padding:9px; color:var(--accent); }
+.coat-picker button:hover { background:var(--hover); }
 .hero-palette { display:grid; grid-template-columns:repeat(8,1fr); gap:1px; }
 .hero-palette button { padding:3px; border:1px solid transparent; border-radius:4px; }
 .hero-palette button[aria-pressed=true] { border-color:var(--text); }
@@ -84,7 +84,6 @@
 	.hero-progress { display:none; }
 	.hero-card { display:grid; grid-template-columns:40% minmax(0,1fr); }
 	.hero-card .scene { height:clamp(134px, 35cqi, 155px); }
-	.hero-card .scene .hero-sprite { height:66cqh; width:66cqh; bottom:11%; }
 	.hero-lvl, .hero-try { font-size:10px; top:3px; padding:2px 4px; }
 	.hero-lvl { left:3px; }
 	.hero-try { right:3px; }
@@ -95,7 +94,7 @@
 	.hero-stats span { font-size:13px; gap:3px; }
 	.hero-stats small { font-size:10px; }
 	.hero-class button { font-size:13px; gap:6px; padding:8px; }
-	.hero-class button svg { width:34px; height:38px; }
+	.hero-class button svg { flex:none; }
 	.hero-option { font-size:13px; }
 	.hero-palette button { padding:2px; }
 }
@@ -105,7 +104,7 @@
 	.hero-option { grid-template-columns:1fr; gap:3px; }
 	.hero-class button { padding:6px 3px; gap:4px; font-size:12px; }
 	.hero-class small { font-size:10px; }
-	.hero-class button svg { width:30px; }
+	.hero-class button { flex-direction:column; text-align:center; }
 	.hero-actions button { font-size:13px; }
 }
 @media (max-height:510px) { .hero-sheet { position:static; } }

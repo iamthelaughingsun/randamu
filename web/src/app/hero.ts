@@ -15,12 +15,13 @@ export interface Hero {
 	eyes: number;
 }
 
-export const haircuts = ["Вихры", "Длинные", "Хвост", "Кудри", "Ирокез", "Пучки"];
-export const skinColors = ["#ffe1cb", "#fbc29a", "#d79366", "#b16b4b", "#8c513b", "#663b35"];
-export const hairColors = ["#423858", "#884433", "#e57848", "#ffca65", "#e1e2f6", "#ba8bff", "#60bdb6", "#ee7eaa"];
+// Keep the saved skin, hair and hair_color indices for existing characters.
+export const coats = ["Полосатый", "Пятнистый", "Смокинг", "Сиамский", "Черепаховый", "Маска"];
+export const furColors = ["#fff4df", "#ffb65c", "#c89c81", "#a4acc9", "#78617f", "#41405a"];
+export const markingColors = ["#36334e", "#8f4735", "#da6735", "#ffce71", "#f8f6ff", "#ad83ec", "#52a9a7", "#ed88a8"];
 export const outfitColors = ["#9780ff", "#e15a6a", "#ff9550", "#edc345", "#50ba82", "#40c7d8", "#568df8", "#ea82cf"];
 export const eyeColors = ["#835335", "#4e8efe", "#30aa91", "#9558ea", "#ef894d", "#454961"];
-export const starter: Hero = { name: "Искра", class: "knight", skin: 1, hair: 0, hair_color: 3, outfit: 0, eyes: 2 };
+export const starter: Hero = { name: "Искра", class: "knight", skin: 1, hair: 0, hair_color: 2, outfit: 0, eyes: 2 };
 
 export const equipment = [
 	{ level: 1, title: "Путник", color: "#ce9564", light: "#ffe2ab", dark: "#824738", bonus: 0 },
@@ -40,7 +41,7 @@ export function randomHero(): Hero {
 	const pick = (items: unknown[]) => Math.floor(Math.random() * items.length);
 	const types = Object.keys(classes) as Hero["class"][];
 	return {
-		name: names[pick(names)], class: types[pick(types)], hair: pick(haircuts),
-		hair_color: pick(hairColors), skin: pick(skinColors), outfit: pick(outfitColors), eyes: pick(eyeColors),
+		name: names[pick(names)], class: types[pick(types)], hair: pick(coats),
+		hair_color: pick(markingColors), skin: pick(furColors), outfit: pick(outfitColors), eyes: pick(eyeColors),
 	};
 }

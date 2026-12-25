@@ -33,14 +33,29 @@ const colors = {
 export type Theme = keyof typeof colors;
 export const themes: Record<Theme, string> = { dusk: "Сумерки", forest: "Тайга", ember: "Янтарь" };
 
-export function paint(canvas: HTMLCanvasElement, theme: Theme, width: number) {
+export function paint(canvas: HTMLCanvasElement, theme: Theme, width: number, height: number, closeup: boolean) {
 	const c = canvas.getContext("2d", { alpha: false });
 	if (!c) return;
 	const p = colors[theme];
-	const h = 146;
-	const w = Math.max(168, Math.round(width * h));
+	// Crop at the scene edges instead of stretching the pixel grid to fit.
+	const zoom = Math.max(1, Math.min(Math.round(height / (closeup ? 82 : 146)),
+		Math.floor(width / (closeup ? 54 : 94)), Math.floor(height / (closeup ? 65 : 112))));
+	const w = Math.max(168, Math.ceil(width / zoom));
+	const rows = Math.ceil(height / zoom);
+	const ground = Math.round(rows * .835);
+	const offset = ground - 121;
+	const h = rows - offset;
+	const left = Math.floor((width - w * zoom) / 2);
+	const scene = canvas.parentElement!;
+	scene.style.setProperty("--px", `${zoom}px`);
+	scene.style.setProperty("--cx", `${left + Math.floor(w / 2) * zoom}px`);
+	scene.style.setProperty("--ground", `${ground * zoom}px`);
 	canvas.width = w;
-	canvas.height = h;
+	canvas.height = rows;
+	canvas.style.width = `${w * zoom}px`;
+	canvas.style.height = `${rows * zoom}px`;
+	canvas.style.left = `${left}px`;
+	c.translate(0, offset);
 	let seed = 8145;
 	const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
 	const rand = (max: number) => Math.floor(random() * max);
@@ -61,9 +76,10 @@ export function paint(canvas: HTMLCanvasElement, theme: Theme, width: number) {
 		c!.fillStyle = gradient;
 		c!.fillRect(x - radius, y - radius, radius * 2, radius * 2);
 	}
+	if (offset > 0) rect(0, -offset, w, offset, p.sky[0]);
 	bands(0, 94, p.sky);
 	for (let i = 0; i < w * .62; i++) {
-		const x = rand(w), y = rand(57);
+		const x = rand(w), y = rand(57 + Math.max(0, offset)) - Math.max(0, offset);
 		rect(x, y, 1, 1, p.star + ["45", "88", "bb", "ff"][rand(4)]);
 		if (i % 19 === 0) {
 			rect(x - 1, y, 3, 1, p.star + "88");
@@ -74,12 +90,13 @@ export function paint(canvas: HTMLCanvasElement, theme: Theme, width: number) {
 		for (let i = 0; i < 10; i++) rect(pos * w + i * 2, y - i, 2, 1, p.star + (245 - i * 24).toString(16));
 	}
 	const moon = Math.round(.723 * w);
-	glow(moon, 32, 34, p.glow);
+	const moonY = Math.max(32, 17 - offset);
+	glow(moon, moonY, 34, p.glow);
 	for (let y = -14; y <= 14; y++) {
 		const edge = Math.round(Math.sqrt(210 - y * y));
 		const cut = Math.round(Math.sqrt(Math.max(0, 182 - (y + 6) ** 2)));
 		const end = cut ? Math.min(edge, 6 - cut) : edge;
-		if (end >= -edge) rect(moon - edge, 32 + y, end + edge + 1, 1, p.moon);
+		if (end >= -edge) rect(moon - edge, moonY + y, end + edge + 1, 1, p.moon);
 	}
 
 	// Long flat bases and clusters of stair-stepped cumulus silhouettes.
@@ -222,5 +239,14 @@ export function paint(canvas: HTMLCanvasElement, theme: Theme, width: number) {
 		rect(x, y, 1, 3 + rand(3), p.land[1]);
 		rect(x, y, 1, rand(3) + 1, p.grass[0]);
 		if (rand(3)) rect(x, y, 1, 1, p.grass[1]);
+	}
+	if (!closeup) {
+		const fire = Math.floor(w / 2) + 24;
+		glow(fire, 114, 30, "#ff752e");
+		for (let i = -29; i <= 29; i++) {
+			const span = 6 - Math.floor(Math.abs(i) / 5);
+			rect(fire + i, 123, 1, span, "#f86b2433");
+			if (rand(3)) rect(fire + i, 122 + rand(span), 1, 1, "#ffb45455");
+		}
 	}
 }

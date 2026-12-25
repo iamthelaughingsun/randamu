@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Check, ChevronLeft, ChevronRight, Dices, LockKeyhole, Shield, Swords, Wind } from "lucide-react";
 import {
-	classes, equipment, eyeColors, gearTier, hairColors, haircuts, outfitColors, randomHero, skinColors, type Hero,
+	classes, coats, equipment, eyeColors, furColors, gearTier, markingColors, outfitColors, randomHero, type Hero,
 } from "./hero";
 import { useHero } from "./HeroState";
 import HeroSprite from "./HeroSprite";
@@ -11,8 +11,8 @@ import type { Theme } from "./landscape";
 import "./hero.css";
 
 const palettes = [
-	["Кожа", "skin", skinColors], ["Глаза", "eyes", eyeColors],
-	["Волосы", "hair_color", hairColors], ["Одежда", "outfit", outfitColors],
+	["Шерсть", "skin", furColors], ["Глаза", "eyes", eyeColors],
+	["Узор", "hair_color", markingColors], ["Одежда", "outfit", outfitColors],
 ] as const;
 const roles = Object.keys(classes) as Hero["class"][];
 
@@ -94,18 +94,18 @@ export default function HeroEditor({ theme, guest, save, contribute, close }: Ed
 				<div className="hero-class" role="group" aria-label="Класс героя">
 					<div className="caption">Класс</div>
 					{roles.map(key => <button key={key} type="button" aria-pressed={key === draft.class} onClick={() => setDraft({ ...draft, class: key })}>
-						<HeroSprite hero={{...draft, class: key}} tier={current} size={44} />
+						<HeroSprite hero={{...draft, class: key}} tier={current} size={48} />
 						<span>{classes[key].title}<small>{classes[key].weapon}</small></span>
 					</button>)}
 				</div>
 				<div className="hero-options">
 					<div className="caption">Внешность</div>
 					<div className="hero-option">
-						<span>Причёска</span>
-						<div className="hair-picker">
-							<button type="button" aria-label="Предыдущая причёска" onClick={() => setDraft({...draft, hair: (draft.hair + haircuts.length - 1) % haircuts.length})}><ChevronLeft size={17}/></button>
-							<span aria-live="polite">{haircuts[draft.hair]}</span>
-							<button type="button" aria-label="Следующая причёска" onClick={() => setDraft({...draft, hair: (draft.hair + 1) % haircuts.length})}><ChevronRight size={17}/></button>
+						<span>Окрас</span>
+						<div className="coat-picker">
+							<button type="button" aria-label="Предыдущий окрас" onClick={() => setDraft({...draft, hair: (draft.hair + coats.length - 1) % coats.length})}><ChevronLeft size={17}/></button>
+							<span aria-live="polite">{coats[draft.hair]}</span>
+							<button type="button" aria-label="Следующий окрас" onClick={() => setDraft({...draft, hair: (draft.hair + 1) % coats.length})}><ChevronRight size={17}/></button>
 						</div>
 					</div>
 					{palettes.map(([title, field, colors]) => <div key={field} className="hero-option" role="group" aria-label={title}>
@@ -118,7 +118,7 @@ export default function HeroEditor({ theme, guest, save, contribute, close }: Ed
 			</fieldset> : <div className="gear-list">
 				<p>Новый уникальный ключ после проверки даёт один уровень. Лучший комплект надевается автоматически. Можно примерить любой.</p>
 				{equipment.map((item, i) => <button key={item.title} type="button" aria-pressed={tier === i} onClick={() => setPreview(i)}>
-					<HeroSprite hero={draft} tier={i} size={54}/>
+					<HeroSprite hero={draft} tier={i} size={48}/>
 					<span><b style={{color:item.color}}>{item.title}</b> · Ур. {item.level}<small>{i === current ? "Надето" : i < current ? "Открыто" : `Нужно ещё ключей: ${item.level - level}`}</small></span>
 					{i > current ? <LockKeyhole size={16}/> : <Check size={17}/>}
 				</button>)}

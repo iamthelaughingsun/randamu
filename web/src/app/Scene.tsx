@@ -4,7 +4,6 @@ import { classes, gearTier } from "./hero";
 import { useHero } from "./HeroState";
 import HeroSprite from "./HeroSprite";
 import { paint, type Theme } from "./landscape";
-import Pixel from "./Pixel";
 
 // Four deliberately different flame silhouettes, one visible at a time.
 const flames = [
@@ -34,20 +33,14 @@ function Campfire() {
 			<path fill="#ffab45" d="M6 24H9V25H6ZM9 25H13V26H9ZM13 26H16V27H13ZM17 26H21V27H17ZM21 25H24V26H21ZM24 24H27V25H24Z"/>
 			<path fill="#f06432" d="M15 28H19V29H15ZM10 27H12V28H10ZM24 26H25V27H24Z"/>
 		</svg>
-		{[8, 24, 39, 49, 56, 70, 87].map((x, i) => <i key={x} style={{ left: `${x}%`, animationDelay: `${-i * .43}s` }} />)}
+		{[6, 9, 12, 15, 17, 20, 23].map((x, i) => <i key={x} style={{ left: `calc(${x} * var(--px))`, animationDelay: `${-i * .43}s` }} />)}
 	</div>;
 }
 
 function Camp() {
 	const { hero, level, created, open } = useHero();
 	return <button className="camp" type="button" aria-label={created ? `Изменить персонажа: ${hero.name}` : "Создать персонажа"} onClick={open}>
-		<svg aria-hidden="true" className="camp-log" viewBox="0 0 36 11" shapeRendering="crispEdges">
-			<path fill="#171328" d="M0 4H2V2H31V3H34V9H31V11H2V9H0Z" />
-			<path fill="#522c3d" d="M2 4H32V9H2Z"/><path fill="#94503b" d="M4 3H30V4H4ZM9 5H21V6H9ZM23 7H32V8H23Z" />
-			<path fill="#bb694c" d="M3 3H7V5H8V8H6V9H3V8H2V5H3Z"/><path fill="#713639" d="M3 5H6V7H5V6H4V8H3Z"/>
-			<path fill="#efa063" d="M8 3H13V4H8ZM23 3H31V4H23Z" />
-		</svg>
-		<HeroSprite hero={hero} tier={gearTier(level)} seated />
+		<HeroSprite hero={hero} tier={gearTier(level)} fireside />
 		<Campfire />
 		<span className="camp-label">{created ? <><b className="truncate">{hero.name}</b> · {classes[hero.class].title} · Ур. {level}</> : "Создать героя"}<Pencil size={12}/></span>
 	</button>;
@@ -55,22 +48,18 @@ function Camp() {
 
 export default memo(function Scene({ theme, children }: { theme: Theme; children?: ReactNode }) {
 	const canvas = useRef<HTMLCanvasElement>(null);
+	const closeup = !!children;
 	useLayoutEffect(() => {
 		const el = canvas.current!;
 		const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => {
-			if (height && width) paint(el, theme, width / height);
+			if (height && width) paint(el, theme, width, height, closeup);
 		});
-		observer.observe(el);
+		observer.observe(el.parentElement!);
 		return () => observer.disconnect();
-	}, [theme]);
+	}, [theme, closeup]);
 
 	return <div className="scene">
 		<canvas ref={canvas} aria-hidden="true" />
-		<div className="stars" aria-hidden="true">
-			{[[9, 15], [21, 21], [35, 29], [43, 10], [50, 37], [62, 23], [79, 10], [89, 27]].map(([x, y], i) => (
-				<i key={x} style={{ left: `${x}%`, top: `${y}%`, animationDelay: `${-.63 * i}s` }}><Pixel name="star" size={i % 3 === 1 ? 14 : 9} /></i>
-			))}
-		</div>
 		{children ?? <Camp />}
 	</div>;
 });
