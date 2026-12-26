@@ -50,7 +50,9 @@ func bodyModel(body *SpooledBody) string {
 	if body.Size() == 0 || body.Size() > captureLimit {
 		return ""
 	}
-	var payload struct { Model string `json:"model"` }
+	var payload struct {
+		Model string `json:"model"`
+	}
 	var err error
 	if body.file == nil {
 		err = json.Unmarshal(body.mem, &payload)
@@ -66,15 +68,19 @@ func bodyModel(body *SpooledBody) string {
 // Only content-bearing chunks count; role, lifecycle and usage events are not tokens.
 func hasContent(line []byte) bool {
 	var event struct {
-		Type string `json:"type"`
-		Delta string `json:"delta"`
+		Type    string `json:"type"`
+		Delta   string `json:"delta"`
 		Choices []struct {
-			Text string `json:"text"`
-			Delta struct { Content string `json:"content"` } `json:"delta"`
+			Text  string `json:"text"`
+			Delta struct {
+				Content string `json:"content"`
+			} `json:"delta"`
 		} `json:"choices"`
 		Candidates []struct {
 			Content struct {
-				Parts []struct { Text string `json:"text"` } `json:"parts"`
+				Parts []struct {
+					Text string `json:"text"`
+				} `json:"parts"`
 			} `json:"content"`
 		} `json:"candidates"`
 	}

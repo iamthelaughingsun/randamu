@@ -47,7 +47,7 @@ type AccountProfile struct {
 	Notes         []AccountNote `json:"notes"`
 }
 
-const accountSelect = `SELECT id, coalesce(email,''), name, rank, telegram_id, created_at,
+const accountSelect = `SELECT id, coalesce(email,''), name, rank, telegram_id, service, created_at,
 	` + effectiveRank + `, premium_until, suspended, sessions_revoked_at,
 	account_rpm, account_rpd, account_daily_tokens, account_monthly_tokens,
 	rank='admin' OR EXISTS (SELECT 1 FROM admin_staff s WHERE s.telegram_id=users.telegram_id)
@@ -55,7 +55,7 @@ const accountSelect = `SELECT id, coalesce(email,''), name, rank, telegram_id, c
 
 func scanAccount(row pgx.Row) (Account, error) {
 	var a Account
-	err := row.Scan(&a.ID, &a.Email, &a.Name, &a.Rank, &a.TelegramID, &a.CreatedAt,
+	err := row.Scan(&a.ID, &a.Email, &a.Name, &a.Rank, &a.TelegramID, &a.Service, &a.CreatedAt,
 		&a.EffectiveRank, &a.PremiumUntil, &a.Suspended, &a.RevokedAt,
 		&a.RPM, &a.RPD, &a.DailyTokens, &a.MonthlyTokens, &a.Protected)
 	return a, mapError(err)

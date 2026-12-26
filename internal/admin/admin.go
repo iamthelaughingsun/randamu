@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -38,6 +39,7 @@ type Store interface {
 	DeleteProvider(ctx context.Context, id uuid.UUID) error
 
 	CreateUser(ctx context.Context, email, name string) (domain.User, error)
+	CreateServiceUser(ctx context.Context, email, name string) (domain.User, error)
 	ListUsers(ctx context.Context) ([]domain.User, error)
 	CreateClientKey(ctx context.Context, userID uuid.UUID, name string, keyHash []byte, prefix string,
 		limits domain.ClientKeyLimits) (domain.ClientKey, error)
@@ -297,19 +299,40 @@ func (h *Handler) listUsers(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Email string `json:"email"`
-		Name  string `json:"name"`
+		Email   string `json:"email"`
+		Name    string `json:"name"`
+		Service bool   `json:"service"`
 	}
 	if err := httpapi.ReadJSON(w, r, &body); err != nil {
 		httpapi.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	body.Email = strings.TrimSpace(body.Email)
-	if addr, err := mail.ParseAddress(body.Email); err != nil || addr.Address != body.Email {
+	body.Name = strings.TrimSpace(body.Name)
+	if utf8.RuneCountInString(body.Name) > 100 || strings.ContainsRune(body.Name, 0) {
+		httpapi.WriteError(w, http.StatusBadRequest, "name must be at most 100 characters")
+		return
+	}
+	if body.Email != "" {
+		if addr, err := mail.ParseAddress(body.Email); err != nil || addr.Address != body.Email {
+			httpapi.WriteError(w, http.StatusBadRequest, "valid email is required")
+			return
+		}
+	} else if !body.Service {
 		httpapi.WriteError(w, http.StatusBadRequest, "valid email is required")
 		return
 	}
-	user, err := h.store.CreateUser(r.Context(), body.Email, strings.TrimSpace(body.Name))
+	var user domain.User
+	var err error
+	if body.Service {
+		if body.Name == "" {
+			httpapi.WriteError(w, http.StatusBadRequest, "service user name is required")
+			return
+		}
+		user, err = h.store.CreateServiceUser(r.Context(), body.Email, body.Name)
+	} else {
+		user, err = h.store.CreateUser(r.Context(), body.Email, body.Name)
+	}
 	switch {
 	case errors.Is(err, store.ErrConflict):
 		httpapi.WriteError(w, http.StatusConflict, "a user with this email already exists")

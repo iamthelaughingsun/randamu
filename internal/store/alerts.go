@@ -43,8 +43,8 @@ func (s *Store) CompleteAlert(ctx context.Context, id int64, category string, un
 }
 
 type AlertProvider struct {
-	Gateway                                       bool
-	Name                                          string
+	Gateway                                        bool
+	Name                                           string
 	Available, Invalid, Capacity, Remaining        int64
 	Requests, Failures, Limited, Prior, Suspicious int64
 }

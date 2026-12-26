@@ -8,6 +8,18 @@ import (
 	"randamu/internal/domain"
 )
 
+// CreateServiceUser inserts an application service account: it has no
+// Telegram login, may have no email, and receives API keys from the admin.
+func (s *Store) CreateServiceUser(ctx context.Context, email, name string) (domain.User, error) {
+	u := domain.User{ID: uuid.New(), Email: email, Name: name, Rank: domain.RankUser, Service: true}
+	err := s.pool.QueryRow(ctx,
+		`INSERT INTO users (id, email, name, service) VALUES ($1, NULLIF($2, ''), $3, true)
+		 RETURNING email, rank, created_at`,
+		u.ID, u.Email, u.Name,
+	).Scan(&u.Email, &u.Rank, &u.CreatedAt)
+	return u, mapError(err)
+}
+
 // CreateUser inserts a new user.
 func (s *Store) CreateUser(ctx context.Context, email, name string) (domain.User, error) {
 	u := domain.User{ID: uuid.New(), Email: email, Name: name, Rank: domain.RankUser}
@@ -76,7 +88,7 @@ func (s *Store) SaveCharacter(ctx context.Context, id uuid.UUID, hero domain.Cha
 // ListUsers returns all users ordered by creation time.
 func (s *Store) ListUsers(ctx context.Context) ([]domain.User, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, COALESCE(email, ''), name, rank, created_at, telegram_id
+		`SELECT id, COALESCE(email, ''), name, rank, created_at, telegram_id, service
 		 FROM users WHERE email IS DISTINCT FROM 'agent@randamu.local' ORDER BY created_at`)
 	if err != nil {
 		return nil, mapError(err)
@@ -86,7 +98,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]domain.User, error) {
 	users := make([]domain.User, 0)
 	for rows.Next() {
 		var u domain.User
-		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.Rank, &u.CreatedAt, &u.TelegramID); err != nil {
+		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.Rank, &u.CreatedAt, &u.TelegramID, &u.Service); err != nil {
 			return nil, mapError(err)
 		}
 		users = append(users, u)

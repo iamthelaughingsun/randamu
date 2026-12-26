@@ -9,7 +9,7 @@ type Limits = Record<keyof typeof labels, number>
 type Account = Limits & {
   id: string; name: string; email: string; telegram_id?: number; created_at: string
   rank: string; effective_rank: string; premium_until: string | null; suspended: boolean; protected: boolean
-  sessions_revoked_at: string | null
+  sessions_revoked_at: string | null; service?: boolean
 }
 type Profile = Account & {
   requests: number; requests_today: number; tokens: number; tokens_today: number; tokens_month: number
@@ -30,7 +30,10 @@ const busy = ref(false)
 const error = ref('')
 const message = ref('')
 const creating = ref(false)
-const person = reactive({ name: '', email: '' })
+const person = reactive({ name: '', email: '', service: false })
+const appKeyName = ref('')
+const appKey = ref('')
+const appKeyCopied = ref(false)
 const policy = reactive<Limits>({ rpm: 0, rpd: 0, daily_tokens: 0, monthly_tokens: 0 })
 const rank = ref('user')
 const expiry = ref('')
@@ -92,13 +95,34 @@ async function open(id: string) {
 }
 function create() {
   run(async () => {
-    const a = await api<Account>('/users', 'POST', person)
+    const a = await api<Account>('/users', 'POST', { name: person.name, email: person.email, service: person.service })
     person.email = person.name = search.value = query.value = ''
+    person.service = false
     offset.value = 0
     creating.value = false
+    appKey.value = ''
     await open(a.id)
-    message.value = 'Пользователь создан'
+    message.value = a.service ? 'Служебный пользователь создан' : 'Пользователь создан'
   })
+}
+async function issueAppKey() {
+  const a = profile.value
+  if (!a) return
+  run(async () => {
+    const created = await api<{ key: string }>(`/users/${a.id}/client-keys`, 'POST', { name: appKeyName.value.trim() || 'app' })
+    appKey.value = created.key
+    appKeyCopied.value = false
+    appKeyName.value = ''
+    message.value = 'Ключ приложения создан — сохраните его сейчас'
+  })
+}
+async function copyAppKey() {
+  try {
+    await navigator.clipboard.writeText(appKey.value)
+    appKeyCopied.value = true
+  } catch {
+    error.value = 'Не удалось скопировать ключ'
+  }
 }
 function change(action: string, success: string, body?: unknown) {
   const a = profile.value
@@ -142,10 +166,12 @@ onMounted(() => run(() => list()))
       </form>
       <form v-if="creating" class="panel stack" @submit.prevent="create">
         <h2>Новый пользователь</h2>
+        <label class="check"><input v-model="person.service" type="checkbox"> Служебный пользователь (для приложений, без Telegram)</label>
         <div class="grid2">
-          <label>Имя<input v-model.trim="person.name" required maxlength="100"></label>
-          <label>Электронная почта<input v-model.trim="person.email" type="email" required></label>
+          <label>Имя<input v-model.trim="person.name" required maxlength="100" :placeholder="person.service ? 'Например, community-bot' : ''"></label>
+          <label>Электронная почта<input v-model.trim="person.email" type="email" :required="!person.service" :placeholder="person.service ? 'Необязательно' : ''"></label>
         </div>
+        <small v-if="person.service">Вход только по API-ключам: Telegram не привязан, сессий нет. Ключ можно выдать сразу после создания в карточке пользователя.</small>
         <div><UButton type="submit" :loading="busy">Создать</UButton></div>
       </form>
       <div class="panel scroll">
@@ -153,7 +179,7 @@ onMounted(() => run(() => list()))
           <thead><tr><th>Пользователь</th><th>Telegram ID</th><th>Ранг</th><th>Доступ</th><th>Регистрация</th></tr></thead>
           <tbody>
             <tr v-for="a in people" :key="a.id" @click="run(() => open(a.id))">
-              <td><button class="person" :disabled="busy" @click.stop="run(() => open(a.id))">{{ name(a) }}</button><small>{{ a.email || a.id }}</small></td>
+              <td><button class="person" :disabled="busy" @click.stop="run(() => open(a.id))">{{ name(a) }}</button><small>{{ a.email || a.id }}</small><UBadge v-if="a.service" variant="soft" size="sm">Служебный</UBadge></td>
               <td>{{ a.telegram_id || '—' }}</td>
               <td>{{ rankName(a) }}<small v-if="a.rank === 'user' && a.effective_rank === 'premium'">до {{ date(a.premium_until) }}</small></td>
               <td><UBadge variant="soft" :color="a.suspended ? 'error' : 'success'">{{ a.suspended ? 'Заблокирован' : 'Активен' }}</UBadge></td>
@@ -178,6 +204,7 @@ onMounted(() => run(() => list()))
         <div class="row">
           <h2>{{ name(profile) }}</h2>
           <UBadge variant="soft">{{ rankName(profile) }}</UBadge>
+          <UBadge v-if="profile.service" variant="soft" color="info">Служебный</UBadge>
           <UBadge variant="soft" :color="profile.suspended ? 'error' : 'success'">{{ profile.suspended ? 'Заблокирован' : 'Активен' }}</UBadge>
           <span v-if="profile.premium_until" class="muted">Премиум до {{ date(profile.premium_until) }}</span>
         </div>
@@ -193,6 +220,22 @@ onMounted(() => run(() => list()))
           <UButton v-if="profile.telegram_id && !profile.suspended" variant="outline" color="neutral" :disabled="busy" @click="revoke(profile)">Завершить сеансы</UButton>
           <UButton :color="profile.suspended ? 'success' : 'error'" variant="soft" :disabled="busy" @click="suspend(profile)">{{ profile.suspended ? 'Разблокировать' : 'Заблокировать' }}</UButton>
         </div>
+      </section>
+      <section v-if="profile.service && role === 'owner'" class="panel stack">
+        <h2>API-ключ приложения</h2>
+        <p class="muted">Служебный пользователь не входит через Telegram — приложение работает по клиентскому ключу.</p>
+        <form v-if="!appKey" class="row" @submit.prevent="issueAppKey">
+          <input v-model.trim="appKeyName" maxlength="100" placeholder="Название ключа, например production" aria-label="Название ключа приложения">
+          <UButton type="submit" :loading="busy">Выдать ключ</UButton>
+        </form>
+        <template v-else>
+          <strong>Сохраните ключ сейчас. Повторно показать его нельзя.</strong>
+          <div class="row">
+            <input readonly :value="appKey" aria-label="Ключ приложения" autocomplete="off">
+            <UButton @click="copyAppKey">{{ appKeyCopied ? 'Скопировано' : 'Копировать' }}</UButton>
+            <UButton variant="soft" @click="appKey = ''">Скрыть</UButton>
+          </div>
+        </template>
       </section>
       <section class="panel stack">
         <h2>Активность</h2>
@@ -259,6 +302,8 @@ small { display: block; }
 .facts small, article small { margin-bottom: 5px; }
 .cards { align-items: start; }
 .notes { max-height: 360px; overflow: auto; }
+.check { flex-direction: row; align-items: center; gap: 8px; }
+.check input { width: auto; }
 article { border-top: 1px solid var(--line); padding-top: 12px; }
 article p { white-space: pre-wrap; }
 .feedback { position: sticky; bottom: 14px; padding: 12px 16px; border-color: currentColor; }

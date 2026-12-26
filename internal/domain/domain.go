@@ -25,6 +25,7 @@ type User struct {
 	Rank       string    `json:"rank"`
 	CreatedAt  time.Time `json:"created_at"`
 	TelegramID *int64    `json:"telegram_id,omitempty"`
+	Service    bool      `json:"service,omitempty"`
 }
 
 // Character contains only editable appearance options. Zero is a valid

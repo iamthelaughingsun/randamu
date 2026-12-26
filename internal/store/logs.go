@@ -10,8 +10,8 @@ import (
 
 // RequestLogFilter narrows the request log listing.
 type RequestLogFilter struct {
-	ClientKeyID *uuid.UUID
-	ProviderID  *uuid.UUID
+	ClientKeyID   *uuid.UUID
+	ProviderID    *uuid.UUID
 	UpstreamKeyID *uuid.UUID
 	UserID        *uuid.UUID
 	RequestID     string
@@ -19,9 +19,9 @@ type RequestLogFilter struct {
 	Errors        bool
 	Hours         int
 	AfterID       int64
-	Status      *int
-	BeforeID    int64
-	Limit       int
+	Status        *int
+	BeforeID      int64
+	Limit         int
 }
 
 // ListRequestLogs returns audit entries newest first.
