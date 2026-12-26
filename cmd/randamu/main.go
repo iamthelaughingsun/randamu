@@ -120,6 +120,7 @@ func run() error {
 		AdminIDs: cfg.TelegramAdminIDs,
 	})
 	userHandler := userapi.New(st, box, cfg.AdminToken, cfg.TelegramBotToken, logger)
+	userHandler.SetBotAPIToken(cfg.BotToken)
 	for _, adminID := range cfg.TelegramAdminIDs {
 		if _, err := st.EnsureTelegramAdmin(ctx, adminID); err != nil {
 			logger.Warn("ensure telegram admin user", "telegram_id", adminID, "error", err)

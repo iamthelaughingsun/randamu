@@ -5,6 +5,7 @@ package userapi
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"net/mail"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +44,7 @@ type Store interface {
 	GameStore
 	LoginTelegramUser(ctx context.Context, telegramID int64, name string, authDate int64) (domain.User, int64, error)
 	SessionUser(ctx context.Context, telegramID, version int64) (domain.User, error)
+	GetTelegramUser(ctx context.Context, telegramID int64) (domain.User, error)
 	GetCharacter(ctx context.Context, id uuid.UUID) (domain.CharacterProfile, error)
 	SaveCharacter(ctx context.Context, id uuid.UUID, hero domain.Character) (domain.CharacterProfile, error)
 	ListUserClientKeys(ctx context.Context, userID uuid.UUID) ([]domain.ClientKey, error)
@@ -65,13 +68,14 @@ type Store interface {
 
 // Handler serves /app/v1 routes.
 type Handler struct {
-	store      Store
-	box        *secrets.Box
-	botToken   string
-	sessions   *tgauth.Sessions
-	log        *slog.Logger
-	mux        *http.ServeMux
-	httpClient *http.Client
+	store       Store
+	box         *secrets.Box
+	botToken    string
+	botAPIToken string
+	sessions    *tgauth.Sessions
+	log         *slog.Logger
+	mux         *http.ServeMux
+	httpClient  *http.Client
 
 	botUserMu   sync.Mutex
 	botUsername string
@@ -99,6 +103,7 @@ func New(st Store, box *secrets.Box, adminToken, botToken string, log *slog.Logg
 	h.mux.HandleFunc("POST /app/v1/auth/telegram", h.authTelegram)
 	h.mux.HandleFunc("POST /app/v1/auth/telegram-login", h.authTelegramLogin)
 	h.mux.HandleFunc("GET /app/v1/auth/config", h.authConfig)
+	h.mux.HandleFunc("GET /app/v1/bot/access", h.botAccess)
 	h.mux.HandleFunc("GET /app/v1/me", h.me)
 	h.mux.HandleFunc("PUT /app/v1/character", h.saveCharacter)
 	h.mux.HandleFunc("GET /app/v1/entitlement", h.entitlement)
@@ -116,7 +121,7 @@ type ctxKey struct{}
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if (r.Method == http.MethodPost && (r.URL.Path == "/app/v1/auth/telegram" || r.URL.Path == "/app/v1/auth/telegram-login")) ||
-		(r.Method == http.MethodGet && r.URL.Path == "/app/v1/auth/config") {
+		(r.Method == http.MethodGet && (r.URL.Path == "/app/v1/auth/config" || r.URL.Path == "/app/v1/bot/access")) {
 		h.mux.ServeHTTP(w, r)
 		return
 	}
@@ -231,6 +236,59 @@ func (h *Handler) issueUserSession(w http.ResponseWriter, r *http.Request, tgUse
 		"expires_at": expires.UTC(),
 		"user":       user,
 		"telegram":   tgUser,
+	})
+}
+
+// SetBotAPIToken enables the community-bot access endpoint with a shared
+// secret. An empty token keeps it disabled.
+func (h *Handler) SetBotAPIToken(token string) {
+	h.botAPIToken = strings.TrimSpace(token)
+}
+
+// botAccess lets the community-bot check whether a Telegram user may chat in
+// randamu: only users who contributed an active upstream key (or premium and
+// admins) are allowed. It requires the shared bot secret, never a user token.
+func (h *Handler) botAccess(w http.ResponseWriter, r *http.Request) {
+	if h.botAPIToken == "" {
+		httpapi.WriteError(w, http.StatusServiceUnavailable, "bot access is not configured")
+		return
+	}
+	supplied := strings.TrimSpace(r.Header.Get("X-Bot-Token"))
+	if supplied == "" {
+		supplied = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	}
+	if subtle.ConstantTimeCompare([]byte(supplied), []byte(h.botAPIToken)) != 1 {
+		httpapi.WriteError(w, http.StatusUnauthorized, "invalid bot token")
+		return
+	}
+	tgID, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("telegram_id")), 10, 64)
+	if err != nil || tgID <= 0 {
+		httpapi.WriteError(w, http.StatusBadRequest, "telegram_id is required")
+		return
+	}
+	user, err := h.store.GetTelegramUser(r.Context(), tgID)
+	if errors.Is(err, store.ErrNotFound) {
+		httpapi.WriteJSON(w, http.StatusOK, map[string]any{"allowed": false, "reason": "not_registered"})
+		return
+	}
+	if err != nil {
+		h.log.Error("bot access lookup", "telegram_id", tgID, "error", err)
+		httpapi.WriteError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	ent, err := h.store.UserEntitlement(r.Context(), user.ID)
+	if err != nil {
+		h.log.Error("bot access entitlement", "telegram_id", tgID, "error", err)
+		httpapi.WriteError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	allowed := ent.Unlimited || ent.ContributedKeys > 0
+	httpapi.WriteJSON(w, http.StatusOK, map[string]any{
+		"allowed":          allowed,
+		"rank":             ent.Rank,
+		"contributed_keys": ent.ContributedKeys,
+		"unlimited":        ent.Unlimited,
+		"name":             user.Name,
 	})
 }
 

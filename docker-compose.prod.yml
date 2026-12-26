@@ -36,6 +36,7 @@ services:
       RANDAMU_TELEGRAM_ADMINS: ${RANDAMU_TELEGRAM_ADMINS:-}
       RANDAMU_AGENT_URL: ${RANDAMU_AGENT_URL:-http://agent:8000}
       RANDAMU_AGENT_KEY: ${RANDAMU_AGENT_KEY:-}
+      RANDAMU_BOT_TOKEN: ${RANDAMU_BOT_TOKEN:-}
     expose:
       - "8080"
     healthcheck:

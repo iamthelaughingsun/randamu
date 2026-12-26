@@ -806,7 +806,9 @@ func testUserMiniApp(t *testing.T, dbPool *pgxpool.Pool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(userapi.New(store.New(dbPool), box, adminToken, botToken, testLogger()))
+	userHandler := userapi.New(store.New(dbPool), box, adminToken, botToken, testLogger())
+	userHandler.SetBotAPIToken("bot-secret")
+	srv := httptest.NewServer(userHandler)
 	defer srv.Close()
 
 	call := func(method, path, token, body string) (int, []byte) {
@@ -852,6 +854,54 @@ func testUserMiniApp(t *testing.T, dbPool *pgxpool.Pool) {
 	ownerToken, owner := login(777001, "Owner")
 	if owner.TelegramID == nil || *owner.TelegramID != 777001 || owner.Name != "Owner" {
 		t.Fatalf("owner = %+v", owner)
+	}
+
+	// community-bot access: shared secret required, allowed only for
+	// contributors or unlimited ranks.
+	botAccess := func(token string) int {
+		req, err := http.NewRequest(http.MethodGet, srv.URL+"/app/v1/bot/access?telegram_id=777001", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			req.Header.Set("X-Bot-Token", token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+	if status := botAccess(""); status != http.StatusUnauthorized {
+		t.Fatalf("bot access without token: status %d", status)
+	}
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/app/v1/bot/access?telegram_id=777001", nil)
+	req.Header.Set("X-Bot-Token", "bot-secret")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accessBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	var access struct {
+		Allowed bool   `json:"allowed"`
+		Rank    string `json:"rank"`
+	}
+	if err := json.Unmarshal(accessBody, &access); err != nil || access.Allowed {
+		t.Fatalf("plain user must not be allowed: %s", accessBody)
+	}
+	if _, err := dbPool.Exec(context.Background(), `UPDATE users SET rank='premium' WHERE id=$1`, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accessBody, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err := json.Unmarshal(accessBody, &access); err != nil || !access.Allowed || access.Rank != "premium" {
+		t.Fatalf("premium user must be allowed: %s", accessBody)
 	}
 	// Second login returns the same user.
 	_, again := login(777001, "Owner")

@@ -43,6 +43,9 @@ type Config struct {
 	// the randamu client key the agent uses to call the LLM pool.
 	AgentURL string
 	AgentKey string
+	// BotToken is the shared secret community-bot uses on the bot access
+	// endpoint. Empty disables that endpoint.
+	BotToken string
 }
 
 // Load reads configuration from the environment. Malformed values are an
@@ -89,6 +92,7 @@ func Load() (Config, error) {
 	}
 	cfg.AgentURL = strings.TrimRight(strings.TrimSpace(os.Getenv("RANDAMU_AGENT_URL")), "/")
 	cfg.AgentKey = strings.TrimSpace(os.Getenv("RANDAMU_AGENT_KEY"))
+	cfg.BotToken = strings.TrimSpace(os.Getenv("RANDAMU_BOT_TOKEN"))
 
 	var errs []error
 	if cfg.MaxAttempts, err = envInt("RANDAMU_MAX_ATTEMPTS", cfg.MaxAttempts); err != nil {

@@ -55,6 +55,16 @@ func (s *Store) SessionUser(ctx context.Context, telegramID, version int64) (dom
 	return u, mapError(err)
 }
 
+// GetTelegramUser returns the non-suspended user bound to a Telegram account.
+func (s *Store) GetTelegramUser(ctx context.Context, telegramID int64) (domain.User, error) {
+	u := domain.User{TelegramID: &telegramID}
+	err := s.pool.QueryRow(ctx,
+		`SELECT id, COALESCE(email, ''), name, `+effectiveRank+`, created_at, service
+		 FROM users WHERE telegram_id = $1 AND NOT suspended`, telegramID,
+	).Scan(&u.ID, &u.Email, &u.Name, &u.Rank, &u.CreatedAt, &u.Service)
+	return u, mapError(err)
+}
+
 // EnsureTelegramAdmin makes sure the Telegram user exists and has the admin
 // rank (used for RANDAMU_TELEGRAM_ADMINS at startup and on admin login).
 func (s *Store) EnsureTelegramAdmin(ctx context.Context, telegramID int64) (domain.User, error) {
