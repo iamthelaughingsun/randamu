@@ -70,7 +70,8 @@
 .hero-controls > p { padding:0 var(--pad) 14px; font-size:14px; }
 .gear-list { gap:10px; }
 .gear-list p { font-size:13px; margin-bottom:4px; }
-.gear-list button span { flex:1; }
+.gear-list .hero-achievement { color:var(--gold); font-weight:550; }
+.gear-list button > span:not(.hero-sprite) { flex:1; }
 .gear-list button .lucide { color:var(--muted); }
 .reward { display:grid; justify-items:center; gap:6px; }
 .reward strong { font:600 25px var(--pixel); color:var(--gold); }

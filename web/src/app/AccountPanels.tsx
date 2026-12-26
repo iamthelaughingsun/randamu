@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "./api";
 import { Avatar, Reward, useHero } from "./HeroState";
+import { ProviderGuide } from "./ProviderGuide";
 import type { ClientKey, Entitlement, Provider, UpstreamKey } from "./types";
 import "./account.css";
 
@@ -175,6 +176,7 @@ function Quota({ entitlement }: Pick<AccountProps, "entitlement">) {
 export function Contribution({ entitlement, providers, upstreamKeys, reload, openChat }: AccountProps) {
 	const [providerId, setProviderId] = useState("");
 	const [addedId, setAddedId] = useState("");
+	const keyField = useRef<HTMLInputElement>(null);
 	const { level } = useHero();
 	const [previous, setPrevious] = useState(level);
 	const provider = providers.find(p => p.id === providerId);
@@ -248,8 +250,9 @@ export function Contribution({ entitlement, providers, upstreamKeys, reload, ope
 									<ArrowLeft size={15} /> Сменить провайдера
 								</button>
 							</div>
+							<ProviderGuide providerId={provider.id} onFinish={() => keyField.current?.focus()} />
 							<label>API-ключ
-								<input type="password" name="api_key" placeholder="Вставьте ключ провайдера" autoComplete="off" required pattern=".*\S.*" disabled={busy} />
+								<input ref={keyField} type="password" name="api_key" placeholder="Вставьте ключ провайдера" autoComplete="off" required pattern=".*\S.*" disabled={busy} />
 							</label>
 							<div className="ac-fields">
 								<label>Электронная почта у провайдера
@@ -259,6 +262,7 @@ export function Contribution({ entitlement, providers, upstreamKeys, reload, ope
 									<input name="label" placeholder="Например, личный" maxLength={100} disabled={busy} />
 								</label>
 							</div>
+							<p className="ac-warning">Ключ будет обслуживать запросы других участников за счёт вашей квоты. Проверьте условия провайдера и лимиты расходов. Передавайте ключ только с разрешения владельца проекта.</p>
 							<p className="ac-note"><LockKeyhole size={16} />После проверки мы зашифруем ключ и добавим его в общий пул. Ключ можно убрать, но нельзя посмотреть повторно.</p>
 							<button className="ac-btn ac-primary" type="submit" disabled={busy}>
 								<Upload size={16} />{actions.pending === "add" ? "Проверяем ключ…" : "Сдать ключ"}

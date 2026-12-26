@@ -1,6 +1,5 @@
 // Package webui serves the embedded frontend pages: the landing site, the
-// admin Mini App and the user Mini App. All three are built by Vite from web/
-// into dist/.
+// admin Mini App and the user Mini App. Vite and Nuxt publish into dist/.
 package webui
 
 import (

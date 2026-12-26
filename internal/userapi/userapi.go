@@ -38,7 +38,10 @@ const (
 
 // Store is the persistence dependency of the user API.
 type Store interface {
-	GetOrCreateTelegramUser(ctx context.Context, telegramID int64, name string) (domain.User, error)
+	ContentStore
+	GameStore
+	LoginTelegramUser(ctx context.Context, telegramID int64, name string, authDate int64) (domain.User, int64, error)
+	SessionUser(ctx context.Context, telegramID, version int64) (domain.User, error)
 	GetCharacter(ctx context.Context, id uuid.UUID) (domain.CharacterProfile, error)
 	SaveCharacter(ctx context.Context, id uuid.UUID, hero domain.Character) (domain.CharacterProfile, error)
 	ListUserClientKeys(ctx context.Context, userID uuid.UUID) ([]domain.ClientKey, error)
@@ -91,6 +94,8 @@ func New(st Store, box *secrets.Box, adminToken, botToken string, log *slog.Logg
 	if h.botToken != "" {
 		h.sessions = tgauth.NewSessions(adminToken)
 	}
+	h.registerContent()
+	h.registerGame()
 	h.mux.HandleFunc("POST /app/v1/auth/telegram", h.authTelegram)
 	h.mux.HandleFunc("POST /app/v1/auth/telegram-login", h.authTelegramLogin)
 	h.mux.HandleFunc("GET /app/v1/auth/config", h.authConfig)
@@ -127,14 +132,16 @@ func (h *Handler) authenticate(r *http.Request) (domain.User, bool) {
 	if h.sessions == nil {
 		return domain.User{}, false
 	}
-	role, telegramID, ok := h.sessions.Verify(httpapi.APIKey(r), time.Now())
+	role, telegramID, version, ok := h.sessions.VerifyVersion(httpapi.APIKey(r), time.Now())
 	if !ok || role != tgauth.RoleUser {
 		return domain.User{}, false
 	}
 	// Resolve the Telegram identity to a randamu user (created on first login).
-	user, err := h.store.GetOrCreateTelegramUser(r.Context(), telegramID, "")
+	user, err := h.store.SessionUser(r.Context(), telegramID, version)
 	if err != nil {
-		h.log.Error("resolve telegram user", "telegram_id", telegramID, "error", err)
+		if !errors.Is(err, store.ErrNotFound) {
+			h.log.Error("resolve telegram user", "telegram_id", telegramID, "error", err)
+		}
 		return domain.User{}, false
 	}
 	return user, true
@@ -208,7 +215,11 @@ func (h *Handler) issueUserSession(w http.ResponseWriter, r *http.Request, tgUse
 	if name == "" {
 		name = tgUser.Username
 	}
-	user, err := h.store.GetOrCreateTelegramUser(r.Context(), tgUser.ID, name)
+	user, version, err := h.store.LoginTelegramUser(r.Context(), tgUser.ID, name, tgUser.AuthDate)
+	if errors.Is(err, store.ErrNotFound) {
+		httpapi.WriteError(w, http.StatusForbidden, "account suspended or fresh Telegram login required")
+		return
+	}
 	if err != nil {
 		h.log.Error("get or create telegram user", "telegram_id", tgUser.ID, "error", err)
 		httpapi.WriteError(w, http.StatusInternalServerError, "internal error")
@@ -216,7 +227,7 @@ func (h *Handler) issueUserSession(w http.ResponseWriter, r *http.Request, tgUse
 	}
 	expires := time.Now().Add(userSessionTTL)
 	httpapi.WriteJSON(w, http.StatusOK, map[string]any{
-		"token":      h.sessions.Issue(tgauth.RoleUser, tgUser.ID, expires),
+		"token":      h.sessions.IssueVersion(tgauth.RoleUser, tgUser.ID, expires, version),
 		"expires_at": expires.UTC(),
 		"user":       user,
 		"telegram":   tgUser,

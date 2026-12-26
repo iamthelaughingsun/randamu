@@ -28,6 +28,7 @@ const (
 
 // User is the Telegram account from initData.
 type User struct {
+	AuthDate  int64  `json:"-"`
 	ID        int64  `json:"id"`
 	Username  string `json:"username,omitempty"`
 	FirstName string `json:"first_name,omitempty"`
@@ -83,6 +84,7 @@ func ValidateInitData(initData, botToken string, now time.Time, maxAge time.Dura
 	if err := json.Unmarshal([]byte(values.Get("user")), &user); err != nil || user.ID == 0 {
 		return user, errors.New("invalid user payload")
 	}
+	user.AuthDate = authDate
 	return user, nil
 }
 
@@ -131,6 +133,7 @@ func ValidateLoginWidget(values map[string]string, botToken string, now time.Tim
 		return user, errors.New("invalid user id")
 	}
 	user = User{ID: id, Username: values["username"], FirstName: values["first_name"], LastName: values["last_name"]}
+	user.AuthDate = authDate
 	return user, nil
 }
 
@@ -156,8 +159,12 @@ func NewSessions(secret string) *Sessions {
 
 // Issue returns a signed token for the role and subject, valid until expires.
 func (s *Sessions) Issue(role Role, subject int64, expires time.Time) string {
+	return s.IssueVersion(role, subject, expires, 0)
+}
+
+func (s *Sessions) IssueVersion(role Role, subject int64, expires time.Time, version int64) string {
 	payload := base64.RawURLEncoding.EncodeToString(
-		[]byte(fmt.Sprintf("%s:%d:%d", role, subject, expires.Unix())))
+		[]byte(fmt.Sprintf("%s:%d:%d:%d", role, subject, expires.Unix(), version)))
 	mac := hmac.New(sha256.New, s.key)
 	mac.Write([]byte(payload))
 	return "tgs." + payload + "." + hex.EncodeToString(mac.Sum(nil))
@@ -165,32 +172,39 @@ func (s *Sessions) Issue(role Role, subject int64, expires time.Time) string {
 
 // Verify checks token signature and expiry and returns its role and subject.
 func (s *Sessions) Verify(token string, now time.Time) (Role, int64, bool) {
+	role, subject, version, ok := s.VerifyVersion(token, now)
+	return role, subject, ok && version == 0
+}
+
+func (s *Sessions) VerifyVersion(token string, now time.Time) (Role, int64, int64, bool) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 || parts[0] != "tgs" {
-		return "", 0, false
+		return "", 0, 0, false
 	}
-	mac := hmac.New(sha256.New, s.key)
-	mac.Write([]byte(parts[1]))
-	expected := hex.EncodeToString(mac.Sum(nil))
+	expected := hex.EncodeToString(hmacSHA256(s.key, []byte(parts[1])))
 	if subtle.ConstantTimeCompare([]byte(parts[2]), []byte(expected)) != 1 {
-		return "", 0, false
+		return "", 0, 0, false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return "", 0, false
+		return "", 0, 0, false
 	}
 	fields := strings.Split(string(raw), ":")
-	if len(fields) != 3 {
-		return "", 0, false
+	if len(fields) != 3 && len(fields) != 4 {
+		return "", 0, 0, false
 	}
 	role := Role(fields[0])
 	if role != RoleAdmin && role != RoleUser {
-		return "", 0, false
+		return "", 0, 0, false
 	}
 	subject, err1 := strconv.ParseInt(fields[1], 10, 64)
 	expires, err2 := strconv.ParseInt(fields[2], 10, 64)
-	if err1 != nil || err2 != nil || now.Unix() >= expires {
-		return "", 0, false
+	var version int64
+	if len(fields) == 4 {
+		version, err = strconv.ParseInt(fields[3], 10, 64)
 	}
-	return role, subject, true
+	if err != nil || err1 != nil || err2 != nil || now.Unix() >= expires {
+		return "", 0, 0, false
+	}
+	return role, subject, version, true
 }

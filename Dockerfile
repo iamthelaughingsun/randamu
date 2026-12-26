@@ -1,10 +1,11 @@
 # syntax=docker/dockerfile:1
 
-# 1. Admin UI: React + Skeleton (Vite), built into internal/admin/ui/dist.
+# Build the React chat and static Nuxt console into the embedded filesystem.
 FROM node:24-alpine AS web
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
-RUN npm ci
+COPY web/dashboard/package.json web/dashboard/package-lock.json ./dashboard/
+RUN npm ci && npm ci --prefix dashboard
 COPY web/ ./
 RUN npm run build
 

@@ -3,9 +3,10 @@ import { api, ApiError, clearToken, getToken, saveToken } from "./api";
 import { getTelegramWebApp } from "./telegram";
 import type { ClientKey, Entitlement, Provider, UpstreamKey, User } from "./types";
 import { Avatar } from "./HeroState";
-import { classes, type Hero } from "./hero";
+import { classes, type GameProfile, type Hero } from "./hero";
 
 type Account = {
+	game: GameProfile;
 	user: User;
 	keys: ClientKey[];
 	entitlement: Entitlement;
@@ -46,11 +47,12 @@ export function useSession() {
 
 	const reload = useCallback(async () => {
 		const token = getToken();
-		const [user, keys, entitlement, providers, upstreamKeys] = await Promise.all([
+		const [user, keys, entitlement, providers, upstreamKeys, game] = await Promise.all([
 			api<User>("/me"), api<ClientKey[]>("/client-keys"), api<Entitlement>("/entitlement"),
 			api<Provider[]>("/providers"), api<UpstreamKey[]>("/upstream-keys"),
+			api<GameProfile>("/game"),
 		]);
-		if (token === getToken()) setAccount({ user, keys, entitlement, providers, upstreamKeys });
+		if (token === getToken()) setAccount({ user, keys, entitlement, providers, upstreamKeys, game });
 	}, []);
 
 	const refreshQuota = useCallback(async () => {
@@ -130,7 +132,7 @@ export function useSession() {
 		}
 	});
 
-	async function saveHero(hero: Hero) {
+	async function saveHero({ cosmetic: _cosmetic, ...hero }: Hero) {
 		if (!account) {
 			localStorage.setItem("randamu:guest-hero", JSON.stringify(hero));
 			setGuestHero(hero);

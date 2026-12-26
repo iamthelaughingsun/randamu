@@ -1,16 +1,11 @@
 import { fileURLToPath, URL } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import tailwindcss from "@tailwindcss/vite";
 
-// Один Vite-проект, три страницы:
-//   index.html → сайт (randamu.crssr.ru)
-//   admin.html → миниапп админки (admin.randamu.crssr.ru)
-//   app.html   → миниапп пользователя (app.randamu.crssr.ru)
-// Все три отдаются Go-бинарником из internal/webui/dist.
+// Vite собирает чат для сайта и Telegram. Nuxt публикует админку в тот же dist.
 export default defineConfig({
 	base: "/",
-	plugins: [tailwindcss(), react()],
+	plugins: [react()],
 	resolve: {
 		alias: {
 			"@": fileURLToPath(new URL("./src", import.meta.url)),
@@ -23,7 +18,6 @@ export default defineConfig({
 		rollupOptions: {
 			input: {
 				site: "index.html",
-				admin: "admin.html",
 				app: "app.html",
 			},
 		},

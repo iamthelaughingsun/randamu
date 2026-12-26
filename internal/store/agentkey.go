@@ -13,6 +13,7 @@ import (
 // the agent's LLM calls are not limited by the contribution gate.
 func (s *Store) EnsureAgentClientKey(ctx context.Context, plaintext string) error {
 	hash := authkey.Hash(plaintext)
+	s.agentHash = hash
 	var existing uuid.UUID
 	err := s.pool.QueryRow(ctx, `SELECT id FROM client_keys WHERE key_hash = $1`, hash).Scan(&existing)
 	if err == nil {

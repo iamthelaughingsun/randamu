@@ -3,63 +3,37 @@ import { Pencil } from "lucide-react";
 import { classes, gearTier } from "./hero";
 import { useHero } from "./HeroState";
 import HeroSprite from "./HeroSprite";
-import { paint, type Theme } from "./landscape";
-
-// Four deliberately different flame silhouettes, one visible at a time.
-const flames = [
-	"M6 24V20H5V16H7V18H9V12H11V9H13V12H15V8H14V3H16V5H18V9H20V14H21V17H23V12H25V18H26V23H24V26H8V24Z",
-	"M7 25V22H5V19H7V15H9V10H10V14H12V17H13V12H15V8H17V6H19V3H20V8H18V11H19V15H21V18H23V15H24V18H26V22H25V24H23V26H9V25Z",
-	"M6 23V17H8V20H10V16H11V12H13V7H12V5H14V7H16V10H18V15H20V12H22V9H23V15H25V19H27V22H25V25H23V26H9V25H7V23Z",
-	"M6 24V20H5V14H6V16H8V18H10V13H12V14H13V9H15V5H17V2H18V7H17V10H19V12H20V18H22V15H23V12H24V17H26V23H24V25H22V26H8V24Z",
-];
+import { placeLandscape, type Theme } from "./landscape";
 
 function Campfire() {
 	return <div className="fire" aria-hidden="true">
-		<svg viewBox="0 0 32 32" shapeRendering="crispEdges">
-			<path fill="#151122" d="M1 27H4V25H9V26H23V25H28V27H31V30H26V32H6V30H1Z"/>
-			<path fill="#6b5063" d="M2 27H7V29H2ZM26 27H30V29H26ZM7 29H12V31H7ZM20 29H25V31H20Z"/>
-			<path fill="#ffa15e" d="M3 27H6V28H3ZM26 27H29V28H26ZM8 29H11V30H8ZM21 29H24V30H21Z"/>
-			<path fill="#9f3522" d="M6 25H25V28H6Z"/>
-			{flames.map((outline, i) => <g key={i} className="flame-frame" style={{ animationDelay: `${i * .115}s` }}>
-				<path fill="#ff5428" d={outline}/>
-				<g transform={i % 2 ? "translate(32 0) scale(-1 1)" : undefined}>
-					<path fill="#ff9426" d="M8 24V19H10V21H11V16H13V18H14V14H16V10H17V14H18V17H20V21H22V18H23V23H22V26H9V24Z" />
-					<path fill="#ffdc51" d="M10 24V22H12V19H13V21H15V17H16V14H17V19H19V22H21V25H19V26H11V24Z" />
-					<path fill="#fffacc" d={i < 2 ? "M13 26V23H15V20H17V22H18V24H19V26Z" : "M12 26V24H14V22H16V21H17V23H18V26Z"} />
-				</g>
-			</g>)}
-			<path fill="#4b2432" d="M4 23H9V24H13V25H19V24H23V23H27V28H23V29H18V31H13V29H9V28H4Z"/>
-			<path fill="#b75228" d="M5 24H9V25H13V26H18V27H12V26H8V28H5ZM22 25H26V27H22Z"/>
-			<path fill="#ffab45" d="M6 24H9V25H6ZM9 25H13V26H9ZM13 26H16V27H13ZM17 26H21V27H17ZM21 25H24V26H21ZM24 24H27V25H24Z"/>
-			<path fill="#f06432" d="M15 28H19V29H15ZM10 27H12V28H10ZM24 26H25V27H24Z"/>
-		</svg>
+		<span className="flame-frame" />
 		{[6, 9, 12, 15, 17, 20, 23].map((x, i) => <i key={x} style={{ left: `calc(${x} * var(--px))`, animationDelay: `${-i * .43}s` }} />)}
 	</div>;
 }
 
 function Camp() {
-	const { hero, level, created, open } = useHero();
+	const { hero, level, gear, created, open } = useHero();
 	return <button className="camp" type="button" aria-label={created ? `Изменить персонажа: ${hero.name}` : "Создать персонажа"} onClick={open}>
-		<HeroSprite hero={hero} tier={gearTier(level)} fireside />
+		<HeroSprite hero={hero} tier={gearTier(level, gear)} fireside />
 		<Campfire />
 		<span className="camp-label">{created ? <><b className="truncate">{hero.name}</b> · {classes[hero.class].title} · Ур. {level}</> : "Создать героя"}<Pencil size={12}/></span>
 	</button>;
 }
 
 export default memo(function Scene({ theme, children }: { theme: Theme; children?: ReactNode }) {
-	const canvas = useRef<HTMLCanvasElement>(null);
+	const scene = useRef<HTMLDivElement>(null);
 	const closeup = !!children;
 	useLayoutEffect(() => {
-		const el = canvas.current!;
+		const el = scene.current!;
 		const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => {
-			if (height && width) paint(el, theme, width, height, closeup);
+			if (height && width) placeLandscape(el, theme, width, height, closeup);
 		});
-		observer.observe(el.parentElement!);
+		observer.observe(el);
 		return () => observer.disconnect();
 	}, [theme, closeup]);
 
-	return <div className="scene">
-		<canvas ref={canvas} aria-hidden="true" />
+	return <div ref={scene} className="scene">
 		{children ?? <Camp />}
 	</div>;
 });

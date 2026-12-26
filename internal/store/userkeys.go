@@ -12,7 +12,7 @@ import (
 func (s *Store) ListUserClientKeys(ctx context.Context, userID uuid.UUID) ([]domain.ClientKey, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT `+clientKeyColumns+` FROM client_keys
-		 WHERE user_id = $1 ORDER BY created_at DESC`, userID)
+		 WHERE user_id = $1 AND NOT agent_usage ORDER BY created_at DESC`, userID)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -32,7 +32,7 @@ func (s *Store) ListUserClientKeys(ctx context.Context, userID uuid.UUID) ([]dom
 // GetUserClientKey returns one client key owned by the user.
 func (s *Store) GetUserClientKey(ctx context.Context, userID, id uuid.UUID) (domain.ClientKey, error) {
 	return scanClientKey(s.pool.QueryRow(ctx,
-		`SELECT `+clientKeyColumns+` FROM client_keys WHERE id = $1 AND user_id = $2`, id, userID))
+		`SELECT `+clientKeyColumns+` FROM client_keys WHERE id = $1 AND user_id = $2 AND NOT agent_usage`, id, userID))
 }
 
 // RevokeUserClientKey revokes a client key owned by the user.

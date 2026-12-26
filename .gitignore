@@ -3,5 +3,9 @@ bin/
 *.out
 coverage.*
 web/node_modules/
+web/dashboard/node_modules/
+web/dashboard/.nuxt/
+web/dashboard/.output/
+web/dashboard/.data/
 internal/webui/dist/*
 !internal/webui/dist/.gitkeep

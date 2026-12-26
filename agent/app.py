@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import json
+import hmac
 import logging
 import os
 import re
@@ -22,6 +22,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
@@ -30,6 +31,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from loguru import logger as sdk_logger
 from nanobot import Nanobot
+from nanobot.config.schema import Config
 from nanobot.agent.tools.base import Tool, ToolResult
 from pydantic import BaseModel, Field
 
@@ -43,7 +45,6 @@ SANDBOX_URL = os.environ.get("SANDBOX_URL", "http://sandbox:8000").rstrip("/")
 LLM_BASE = os.environ.get("RANDAMU_LLM_BASE", "http://randamu:8080/v1beta/openai").rstrip("/")
 LLM_KEY = os.environ.get("RANDAMU_LLM_KEY", "")
 LLM_MODEL = os.environ.get("RANDAMU_LLM_MODEL", "gemini-3.5-flash-lite")
-CONFIG_PATH = DATA_DIR / "config.json"
 
 USER_ID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
 MAX_MESSAGE_CHARS = 8000
@@ -86,29 +87,49 @@ _locks: dict[str, asyncio.Lock] = {}
 _bots_lock = asyncio.Lock()
 
 
-def _write_config() -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+class AgentSettings(BaseModel, extra="forbid"):
+    model: str = Field(default=LLM_MODEL, min_length=1, max_length=160, pattern=r"^[a-zA-Z0-9._:/-]+$")
+    provider: str = Field(default="", max_length=80, pattern=r"^([a-zA-Z0-9_-]+)?$")
+    max_tokens: int = Field(default=4096, ge=128, le=131072)
+    context_window: int = Field(default=128000, ge=1024, le=2000000)
+    temperature: float = Field(default=0.2, ge=0, le=2)
+    iterations: int = Field(default=30, ge=1, le=60)
+    sandbox: bool = True
+
+
+_settings = AgentSettings()
+_bot_settings: dict[str, AgentSettings] = {}
+
+
+def _runtime_config(user_id: str, ws: Path, settings: AgentSettings) -> Config:
+    # Only switch routes on the configured gateway, not the credential destination.
+    base = LLM_BASE
+    if settings.provider:
+        url = urlsplit(LLM_BASE)
+        path = "/v1beta/openai" if settings.provider == "gemini" else f"/openai/{settings.provider}"
+        base = url._replace(path=path, query="", fragment="").geturl()
     config = {
         "providers": {
             "randamu": {
                 "apiKey": LLM_KEY,
-                "apiBase": LLM_BASE,
+                "apiBase": base,
+                "extraHeaders": {"X-User-ID": user_id},
             }
         },
         "modelPresets": {
             "Randamu": {
                 "provider": "randamu",
-                "model": LLM_MODEL,
-                "maxTokens": 4096,
-                "contextWindowTokens": 128000,
-                "temperature": 0.2,
+                "model": settings.model,
+                "maxTokens": settings.max_tokens,
+                "contextWindowTokens": settings.context_window,
+                "temperature": settings.temperature,
             }
         },
         "agents": {
             "defaults": {
                 "modelPreset": "Randamu",
-                "workspace": str(DATA_DIR / "users" / "default" / "workspace"),
-                "maxToolIterations": 30,
+                "workspace": str(ws),
+                "maxToolIterations": settings.iterations,
                 "langfuseEnabled": False,
                 "dream": {"enabled": False},
             }
@@ -120,7 +141,48 @@ def _write_config() -> None:
             "file": {"enable": True},
         },
     }
-    CONFIG_PATH.write_text(json.dumps(config, indent=2))
+    return Config.model_validate(config)
+
+
+def _require_gateway(authorization: str | None) -> None:
+    if not LLM_KEY or not hmac.compare_digest((authorization or "").encode(), f"Bearer {LLM_KEY}".encode()):
+        raise HTTPException(status_code=401, detail="unauthorized")
+
+
+@app.get("/internal/settings")
+async def read_settings(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    _require_gateway(authorization)
+    return {"settings": _settings, "runtimes": len(_bots), "busy": sum(lock.locked() for lock in _locks.values())}
+
+
+@app.put("/internal/settings")
+async def save_settings(settings: AgentSettings, authorization: str | None = Header(default=None)) -> AgentSettings:
+    global _settings
+    _require_gateway(authorization)
+    if settings.max_tokens >= settings.context_window:
+        raise HTTPException(status_code=422, detail="max_tokens must fit context")
+    # Persist only non-secret options. Existing turns keep their runtime until completion.
+    tmp = DATA_DIR / "settings.tmp"
+    tmp.write_text(settings.model_dump_json())
+    tmp.replace(DATA_DIR / "settings.json")
+    _settings = settings
+    return settings
+
+
+@app.get("/internal/users/{uid}")
+def account_stats(uid: UUID, authorization: str | None = Header(default=None)) -> dict[str, int]:
+    _require_gateway(authorization)
+    directory = DATA_DIR / "users" / str(uid)
+    conversations = turns = files = size = 0
+    if (directory / "history.sqlite3").exists():
+        with _history(str(uid)) as db:
+            conversations, turns = db.execute("SELECT COUNT(DISTINCT conversation_id),COUNT(*) FROM turns").fetchone()
+    ws = directory / "workspace"
+    for path in ws.rglob("*"):
+        if not path.is_symlink() and path.is_file() and not _internal_file(path.relative_to(ws)):
+            files += 1
+            size += path.stat().st_size
+    return {"conversations": conversations, "turns": turns, "files": files, "bytes": size}
 
 
 def _safe_rel(name: str) -> str:
@@ -244,16 +306,21 @@ class SandboxExecTool(Tool):
 async def _get_bot(user_id: str) -> Nanobot:
     async with _bots_lock:
         bot = _bots.get(user_id)
-        if bot is None:
+        settings = _settings
+        if bot is None or _bot_settings.get(user_id) != settings:
             ws = _workspace(user_id)
             try:
-                bot = Nanobot.from_config(config_path=CONFIG_PATH, workspace=ws)
-                bot.tool_registry.register(SandboxExecTool(ws))
+                if bot is not None:
+                    del _bots[user_id]
+                    await bot.aclose()
+                bot = Nanobot.from_runtime_config(_runtime_config(user_id, ws, settings))
+                if settings.sandbox:
+                    bot.tool_registry.register(SandboxExecTool(ws))
             except Exception:
                 log.error("agent initialization failed for %s", user_id)
                 raise HTTPException(status_code=502, detail="agent backend is unavailable") from None
             _bots[user_id] = bot
-            _locks[user_id] = asyncio.Lock()
+            _bot_settings[user_id] = settings
             log.info("agent runtime created for user %s", user_id)
         return bot
 
@@ -304,8 +371,11 @@ def _history(uid: str) -> Iterator[sqlite3.Connection]:
 
 @app.on_event("startup")
 async def startup() -> None:
-    _write_config()
+    global _settings
     (DATA_DIR / "users").mkdir(parents=True, exist_ok=True)
+    path = DATA_DIR / "settings.json"
+    if path.exists():
+        _settings = AgentSettings.model_validate_json(path.read_text())
 
 
 @app.on_event("shutdown")
@@ -341,7 +411,7 @@ def conversations(response: Response, x_user_id: str | None = Header(default=Non
             if len(title) > 65:
                 title = title[:64].rstrip() + "…"
             items.append({"id": cid, "title": title, "updated_at": updated_at})
-    return {"model": LLM_MODEL, "conversations": items}
+    return {"model": _settings.model, "conversations": items}
 
 
 @app.get("/agent/v1/conversations/{conversation_id}")
@@ -363,10 +433,10 @@ def conversation(
 
 
 async def _run_turn(uid: str, req: ChatRequest) -> dict[str, Any]:
-    bot = await _get_bot(uid)
     session_key = f"user:{uid}:{req.conversation_id}"
     started = time.monotonic()
-    async with _locks[uid]:
+    async with _locks.setdefault(uid, asyncio.Lock()):
+        bot = await _get_bot(uid)
         try:
             result = await bot.run(req.message, session_key=session_key)
         except Exception:
@@ -414,8 +484,8 @@ async def chat(
 @app.post("/agent/v1/reset")
 async def reset(req: ResetRequest, x_user_id: str | None = Header(default=None)) -> dict[str, bool]:
     uid = _user_id(x_user_id)
-    bot = await _get_bot(uid)
-    async with _locks[uid]:
+    async with _locks.setdefault(uid, asyncio.Lock()):
+        bot = await _get_bot(uid)
         try:
             await bot.sessions.clear(f"user:{uid}:{req.conversation_id}")
         except Exception:

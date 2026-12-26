@@ -1,13 +1,14 @@
 package admin
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
+	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"randamu/internal/httpapi"
+	"randamu/internal/store"
 	"randamu/internal/tgauth"
 )
 
@@ -21,7 +22,7 @@ const (
 )
 
 // TelegramConfig enables Telegram Mini App login: initData signed by BotToken
-// is accepted only for the listed Telegram user IDs.
+// is accepted for configured owners and active database grants.
 type TelegramConfig struct {
 	BotToken string
 	AdminIDs []int64
@@ -37,17 +38,12 @@ type telegramAuth struct {
 // before the handler starts serving requests.
 func (h *Handler) SetTelegram(cfg TelegramConfig) {
 	botToken := strings.TrimSpace(cfg.BotToken)
-	if botToken == "" || len(cfg.AdminIDs) == 0 {
-		return
-	}
 	admins := make(map[int64]bool, len(cfg.AdminIDs))
 	for _, id := range cfg.AdminIDs {
 		admins[id] = true
 	}
 	// The session signing key is derived from the admin token: rotating the
 	// admin token revokes every Telegram session.
-	mac := hmac.New(sha256.New, []byte(h.token))
-	mac.Write([]byte("randamu-telegram-session"))
 	h.tg = &telegramAuth{
 		botToken: botToken,
 		adminIDs: admins,
@@ -55,22 +51,44 @@ func (h *Handler) SetTelegram(cfg TelegramConfig) {
 	}
 }
 
-func (h *Handler) authorized(token string) bool {
-	if token == "" {
-		return false
+func (h *Handler) configuredOwner(id int64) bool {
+	return h.tg != nil && h.tg.adminIDs[id]
+}
+
+func (h *Handler) telegramGrant(ctx context.Context, id int64) (store.StaffMember, error) {
+	if h.configuredOwner(id) {
+		return store.StaffMember{TelegramID: id, Role: "owner", Configured: true}, nil
 	}
-	if tokenEqual(token, h.token) {
-		return true
+	if h.store == nil {
+		return store.StaffMember{}, nil
 	}
-	if h.tg == nil {
-		return false
+	m, err := h.store.GetStaff(ctx, id)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && !delegable(m.Role)) {
+		return store.StaffMember{}, nil
 	}
-	role, subject, ok := h.tg.sessions.Verify(token, time.Now())
-	return ok && role == tgauth.RoleAdmin && h.tg.adminIDs[subject]
+	return m, err
+}
+
+func (h *Handler) authenticate(ctx context.Context, token string) (store.StaffMember, error) {
+	if token != "" && tokenEqual(token, h.token) {
+		return store.StaffMember{Role: "owner"}, nil
+	}
+	if token == "" || h.tg == nil || h.tg.botToken == "" || h.token == "" {
+		return store.StaffMember{}, nil
+	}
+	role, id, version, ok := h.tg.sessions.VerifyVersion(token, time.Now())
+	if !ok || role != tgauth.RoleAdmin {
+		return store.StaffMember{}, nil
+	}
+	m, err := h.telegramGrant(ctx, id)
+	if err != nil || m.Version != version {
+		return store.StaffMember{}, err
+	}
+	return m, nil
 }
 
 func (h *Handler) telegramAuth(w http.ResponseWriter, r *http.Request) {
-	if h.tg == nil {
+	if h.tg == nil || h.tg.botToken == "" || h.token == "" {
 		httpapi.WriteError(w, http.StatusServiceUnavailable, "telegram login is not configured")
 		return
 	}
@@ -86,19 +104,20 @@ func (h *Handler) telegramAuth(w http.ResponseWriter, r *http.Request) {
 		httpapi.WriteError(w, http.StatusUnauthorized, "invalid telegram init data")
 		return
 	}
-	if !h.tg.adminIDs[user.ID] {
+	m, err := h.telegramGrant(r.Context(), user.ID)
+	if err != nil {
+		h.internal(w, "load telegram grant", err)
+		return
+	}
+	if m.Role == "" {
 		h.log.Warn("telegram login denied", "user_id", user.ID, "username", user.Username)
 		httpapi.WriteError(w, http.StatusForbidden, "telegram user is not an admin")
 		return
 	}
-	if h.store != nil {
-		if _, err := h.store.EnsureTelegramAdmin(r.Context(), user.ID); err != nil {
-			h.log.Warn("ensure admin user rank", "user_id", user.ID, "error", err)
-		}
-	}
 	expires := time.Now().Add(telegramSessionTTL)
 	httpapi.WriteJSON(w, http.StatusOK, map[string]any{
-		"token":      h.tg.sessions.Issue(tgauth.RoleAdmin, user.ID, expires),
+		"token":      h.tg.sessions.IssueVersion(tgauth.RoleAdmin, user.ID, expires, m.Version),
+		"role":       m.Role,
 		"expires_at": expires.UTC(),
 		"user":       user,
 	})

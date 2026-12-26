@@ -26,7 +26,8 @@ func (s *Store) CreateClientKey(ctx context.Context, userID uuid.UUID, name stri
 		ClientKeyLimits: limits}
 	err := s.pool.QueryRow(ctx,
 		`INSERT INTO client_keys (id, user_id, name, key_hash, key_prefix, rpm, rpd, daily_tokens, monthly_tokens)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING created_at`,
+		 SELECT $1,id,$3,$4,$5,$6,$7,$8,$9 FROM users
+		 WHERE id=$2 AND email IS DISTINCT FROM 'agent@randamu.local' RETURNING created_at`,
 		k.ID, k.UserID, k.Name, keyHash, k.Prefix,
 		k.RPM, k.RPD, k.DailyTokens, k.MonthlyTokens,
 	).Scan(&k.CreatedAt)
@@ -37,16 +38,20 @@ func (s *Store) CreateClientKey(ctx context.Context, userID uuid.UUID, name stri
 func (s *Store) Authenticate(ctx context.Context, keyHash []byte) (domain.ClientIdentity, error) {
 	var id domain.ClientIdentity
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, user_id FROM client_keys WHERE key_hash = $1 AND revoked_at IS NULL`,
+		`SELECT c.id, c.user_id FROM client_keys c JOIN users u ON u.id = c.user_id
+		 WHERE c.key_hash = $1 AND c.revoked_at IS NULL AND NOT c.agent_usage
+		   AND NOT u.suspended AND u.email IS DISTINCT FROM 'agent@randamu.local'`,
 		keyHash,
 	).Scan(&id.KeyID, &id.UserID)
 	return id, mapError(err)
 }
 
+const externalClientKey = `NOT agent_usage AND user_id NOT IN (SELECT id FROM users WHERE email='agent@randamu.local')`
+
 // ListClientKeys returns all client keys, newest first.
 func (s *Store) ListClientKeys(ctx context.Context) ([]domain.ClientKey, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT `+clientKeyColumns+` FROM client_keys ORDER BY created_at DESC`)
+		`SELECT `+clientKeyColumns+` FROM client_keys WHERE `+externalClientKey+` ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -66,14 +71,14 @@ func (s *Store) ListClientKeys(ctx context.Context) ([]domain.ClientKey, error) 
 // GetClientKey returns one client key with its limits.
 func (s *Store) GetClientKey(ctx context.Context, id uuid.UUID) (domain.ClientKey, error) {
 	return scanClientKey(s.pool.QueryRow(ctx,
-		`SELECT `+clientKeyColumns+` FROM client_keys WHERE id = $1`, id))
+		`SELECT `+clientKeyColumns+` FROM client_keys WHERE id = $1 AND `+externalClientKey, id))
 }
 
 // UpdateClientKeyLimits replaces the quota limits of a client key.
 func (s *Store) UpdateClientKeyLimits(ctx context.Context, id uuid.UUID, limits domain.ClientKeyLimits) error {
 	tag, err := s.pool.Exec(ctx,
 		`UPDATE client_keys SET rpm = $2, rpd = $3, daily_tokens = $4, monthly_tokens = $5
-		 WHERE id = $1 AND revoked_at IS NULL`,
+		 WHERE id = $1 AND revoked_at IS NULL AND `+externalClientKey,
 		id, limits.RPM, limits.RPD, limits.DailyTokens, limits.MonthlyTokens)
 	if err != nil {
 		return mapError(err)
@@ -87,7 +92,7 @@ func (s *Store) UpdateClientKeyLimits(ctx context.Context, id uuid.UUID, limits 
 // RevokeClientKey permanently disables a client key.
 func (s *Store) RevokeClientKey(ctx context.Context, id uuid.UUID) error {
 	tag, err := s.pool.Exec(ctx,
-		`UPDATE client_keys SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`, id)
+		`UPDATE client_keys SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL AND `+externalClientKey, id)
 	if err != nil {
 		return mapError(err)
 	}
@@ -111,7 +116,7 @@ func (s *Store) ClientKeyUsage(ctx context.Context, id uuid.UUID) (domain.Client
 		 FROM client_keys k
 		 LEFT JOIN request_log l ON l.client_key_id = k.id
 		   AND l.created_at >= (SELECT ts FROM month_start)
-		 WHERE k.id = $1
+		 WHERE k.id = $1 AND `+externalClientKey+`
 		 GROUP BY k.id`, id,
 	).Scan(&u.RPM, &u.RPD, &u.DailyTokens, &u.MonthlyTokens,
 		&u.RequestsToday, &u.TokensToday, &u.TokensThisMonth)
@@ -127,11 +132,14 @@ func (s *Store) ClientKeyUsage(ctx context.Context, id uuid.UUID) (domain.Client
 // (70% of the capacity of the upstream keys they contributed).
 func (s *Store) CheckQuota(ctx context.Context, id uuid.UUID) (domain.QuotaDecision, error) {
 	var userID uuid.UUID
-	var limits domain.ClientKeyLimits
+	var limits, account domain.ClientKeyLimits
 	err := s.pool.QueryRow(ctx,
-		`SELECT c.user_id, c.rpm, c.rpd, c.daily_tokens, c.monthly_tokens
-		 FROM client_keys c WHERE c.id = $1`, id,
-	).Scan(&userID, &limits.RPM, &limits.RPD, &limits.DailyTokens, &limits.MonthlyTokens)
+		`SELECT c.user_id, c.rpm, c.rpd, c.daily_tokens, c.monthly_tokens,
+		        u.account_rpm, u.account_rpd, u.account_daily_tokens, u.account_monthly_tokens
+		 FROM client_keys c JOIN users u ON u.id = c.user_id
+		 WHERE c.id = $1 AND (c.revoked_at IS NULL OR c.agent_usage) AND NOT u.suspended`, id,
+	).Scan(&userID, &limits.RPM, &limits.RPD, &limits.DailyTokens, &limits.MonthlyTokens,
+		&account.RPM, &account.RPD, &account.DailyTokens, &account.MonthlyTokens)
 	if err != nil {
 		return domain.QuotaDecision{}, mapError(err)
 	}
@@ -143,7 +151,7 @@ func (s *Store) CheckQuota(ctx context.Context, id uuid.UUID) (domain.QuotaDecis
 	}
 	if entitlement.Rank == domain.RankPremium || entitlement.Rank == domain.RankAdmin {
 		decision.Unlimited = true
-		return decision, nil
+		return s.admitAccount(ctx, userID, account, decision)
 	}
 	if entitlement.ContributedKeys == 0 {
 		decision.Reason = "no contributed keys: add an API key to get inference"
@@ -154,6 +162,9 @@ func (s *Store) CheckQuota(ctx context.Context, id uuid.UUID) (domain.QuotaDecis
 		return decision, nil
 	}
 
+	if limits.RPD == 0 && limits.DailyTokens == 0 && limits.MonthlyTokens == 0 {
+		return s.admitAccount(ctx, userID, account, decision)
+	}
 	usage, err := s.ClientKeyUsage(ctx, id)
 	if err != nil {
 		return decision, err
@@ -165,6 +176,8 @@ func (s *Store) CheckQuota(ctx context.Context, id uuid.UUID) (domain.QuotaDecis
 		decision.Reason = "daily token limit exceeded"
 	case limits.MonthlyTokens > 0 && usage.TokensThisMonth >= limits.MonthlyTokens:
 		decision.Reason = "monthly token limit exceeded"
+	default:
+		return s.admitAccount(ctx, userID, account, decision)
 	}
 	return decision, nil
 }

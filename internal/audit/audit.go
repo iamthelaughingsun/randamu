@@ -6,6 +6,7 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"randamu/internal/domain"
@@ -16,6 +17,11 @@ const (
 	flushInterval = time.Second
 	flushTimeout  = 5 * time.Second
 )
+
+var dropped atomic.Uint64
+
+// Dropped returns entries lost to backpressure, shutdown or failed writes.
+func Dropped() uint64 { return dropped.Load() }
 
 // Store is the persistence dependency of the writer.
 type Store interface {
@@ -52,6 +58,7 @@ func NewWriter(store Store, log *slog.Logger, buffer int) *Writer {
 func (w *Writer) Record(entry domain.AuditEntry) {
 	select {
 	case <-w.stop:
+		dropped.Add(1)
 		w.log.Warn("audit writer stopped, dropping entry", "request_id", entry.RequestID)
 		return
 	default:
@@ -59,8 +66,10 @@ func (w *Writer) Record(entry domain.AuditEntry) {
 	select {
 	case w.ch <- entry:
 	case <-w.stop:
+		dropped.Add(1)
 		w.log.Warn("audit writer stopped, dropping entry", "request_id", entry.RequestID)
 	default:
+		dropped.Add(1)
 		w.log.Warn("audit buffer full, dropping entry", "request_id", entry.RequestID)
 	}
 }
@@ -79,6 +88,7 @@ func (w *Writer) Run() {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), flushTimeout)
 		if err := w.store.InsertAuditEntries(ctx, batch); err != nil {
+			dropped.Add(uint64(len(batch)))
 			w.log.Error("flush audit log", "error", err, "entries", len(batch))
 		}
 		cancel()

@@ -1,9 +1,10 @@
 import { createContext, useContext } from "react";
-import { classes, equipment, gearTier, type Hero } from "./hero";
+import { classes, gearTier, type Gear, type Hero } from "./hero";
 import HeroSprite from "./HeroSprite";
 
 interface HeroState {
 	hero: Hero;
+	gear: Gear;
 	level: number;
 	created: boolean;
 	open: () => void;
@@ -16,14 +17,14 @@ export function useHero() {
 }
 
 export function Avatar({ size, portrait = true }: { size: number; portrait?: boolean }) {
-	const { hero, level } = useHero();
-	return <HeroSprite hero={hero} tier={gearTier(level)} size={size} portrait={portrait} />;
+	const { hero, level, gear } = useHero();
+	return <HeroSprite hero={hero} tier={gearTier(level, gear)} size={size} portrait={portrait} />;
 }
 
 export function Reward({ previous }: { previous: number }) {
-	const { hero, level, open } = useHero();
-	const tier = gearTier(level);
-	const improved = tier > gearTier(previous);
+	const { hero, level, open, gear: equipment } = useHero();
+	const tier = gearTier(level, equipment);
+	const improved = tier > gearTier(previous, equipment);
 	return <button className="reward" type="button" onClick={open}>
 		<HeroSprite hero={hero} tier={tier} size={100} />
 		<strong>{level > previous ? `Новый уровень: ${level}!` : `${hero.name} · Ур. ${level}`}</strong>

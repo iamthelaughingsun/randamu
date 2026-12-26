@@ -195,6 +195,10 @@ type ClaimedKey struct {
 
 // AuditEntry is one proxied request, persisted asynchronously.
 type AuditEntry struct {
+	Channel        string
+	TTFTMS         *int
+	TPS            *float64
+	AttemptsDetail []Attempt
 	RequestID      string
 	ClientKeyID    *uuid.UUID
 	UpstreamKeyID  *uuid.UUID
@@ -223,6 +227,13 @@ type ResourceRoute struct {
 
 // RequestLogEntry is one recorded proxied request returned by the admin API.
 type RequestLogEntry struct {
+	Channel        string     `json:"channel"`
+	TTFTMS         *int       `json:"ttft_ms,omitempty"`
+	TPS            *float64   `json:"tps,omitempty"`
+	AttemptsDetail []Attempt  `json:"attempts_detail,omitempty"`
+	UserID         *uuid.UUID `json:"user_id,omitempty"`
+	Provider       string     `json:"provider"`
+	Rank           string     `json:"rank"`
 	ID             int64      `json:"id"`
 	RequestID      string     `json:"request_id"`
 	ClientKeyID    *uuid.UUID `json:"client_key_id,omitempty"`
@@ -239,6 +250,13 @@ type RequestLogEntry struct {
 	TotalTokens    *int64     `json:"total_tokens,omitempty"`
 	Error          string     `json:"error,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
+}
+
+// Attempt records time to upstream headers or transport failure (status 0).
+type Attempt struct {
+	KeyID     uuid.UUID `json:"key_id"`
+	Status    int       `json:"status"`
+	LatencyMS int       `json:"latency_ms"`
 }
 
 // PoolStats is the aggregate health of the upstream key pool.

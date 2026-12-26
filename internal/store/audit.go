@@ -22,13 +22,13 @@ func (s *Store) InsertAuditEntries(ctx context.Context, entries []domain.AuditEn
 			nullableUUID(e.ProviderID), e.Method, e.Path, e.Model,
 			e.StatusCode, e.UpstreamStatus, e.Attempts,
 			e.LatencyMS, nullableInt64(e.PromptTokens), nullableInt64(e.TotalTokens),
-			e.Error, e.CreatedAt,
+			e.Error, e.CreatedAt, e.Channel, e.TTFTMS, e.TPS, e.AttemptsDetail,
 		}
 	}
 	_, err := s.pool.CopyFrom(ctx, pgx.Identifier{"request_log"},
 		[]string{"request_id", "client_key_id", "upstream_key_id", "provider_id", "method", "path", "model",
 			"status_code", "upstream_status", "attempts", "latency_ms", "prompt_tokens",
-			"total_tokens", "error", "created_at"},
+			"total_tokens", "error", "created_at", "channel", "ttft_ms", "tps", "attempts_detail"},
 		pgx.CopyFromRows(rows))
 	if err != nil {
 		return fmt.Errorf("copy request log: %w", err)

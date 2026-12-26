@@ -250,7 +250,7 @@ func TestProxyQuotaExceeded(t *testing.T) {
 	}
 }
 
-func TestProxyQuotaLookupErrorFailsOpen(t *testing.T) {
+func TestProxyQuotaLookupErrorFailsClosed(t *testing.T) {
 	upstream := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		io.WriteString(w, `{}`)
 	})
@@ -260,8 +260,8 @@ func TestProxyQuotaLookupErrorFailsOpen(t *testing.T) {
 	resp := doRequest(t, http.MethodPost, env.proxyURL+"/v1beta/models/gemini-2.5-pro:generateContent",
 		`{}`, map[string]string{"x-goog-api-key": testClientKey})
 	readBody(t, resp)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200 when the quota lookup fails", resp.StatusCode)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 when the quota lookup fails", resp.StatusCode)
 	}
 	if quotas.calls != 1 {
 		t.Fatalf("quota calls = %d", quotas.calls)

@@ -113,6 +113,8 @@ func run() error {
 	}
 
 	adminHandler := admin.New(st, box, cfg.AdminToken, logger)
+	adminHandler.SetAgent(cfg.AgentURL, cfg.AgentKey)
+	go adminHandler.RunAlerts(ctx, cfg.TelegramAdminBotToken, cfg.TelegramAdminIDs)
 	adminHandler.SetTelegram(admin.TelegramConfig{
 		BotToken: cfg.TelegramAdminBotToken,
 		AdminIDs: cfg.TelegramAdminIDs,

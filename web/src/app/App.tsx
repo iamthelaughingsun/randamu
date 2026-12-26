@@ -4,9 +4,10 @@ import { Contribution, MyAPI } from "./AccountPanels";
 import Agent from "./Agent";
 import Files from "./Files";
 import { themes, type Theme } from "./landscape";
-import { starter } from "./hero";
+import { equipment, starter } from "./hero";
 import { Avatar, HeroContext } from "./HeroState";
 import HeroEditor from "./HeroEditor";
+import { Announcements } from "./Announcements";
 import Pixel from "./Pixel";
 import { Login, useSession } from "./Session";
 import { useChats, type Conversation } from "./useChats";
@@ -138,10 +139,12 @@ export default function App() {
 
 	const level = account?.user.hero_level ?? 1;
 	const saved = account ? account.user.character : session.guestHero;
+	const game = account?.game;
+	const gear = game ? equipment.map((item, index) => ({...item, ...game.gear[index]})) : equipment;
 	return <HeroContext.Provider value={{
-		hero: saved ?? session.guestHero ?? starter, level, created: !!saved, open: () => go("hero"),
+		hero: {...(saved ?? session.guestHero ?? starter), cosmetic: game?.cosmetic}, gear, level, created: !!saved, open: () => go("hero"),
 	}}>
-	<div className={`desktop${still ? " still" : ""}`} data-world={theme}>
+	<div className={`desktop${still ? " still" : ""}${game?.winter ? " winter" : ""}`} data-world={theme}>
 		{drawer && <button className="shade" aria-label="Закрыть меню" tabIndex={-1} onClick={() => setDrawer(false)} />}
 		{sidebar && <aside className="sidebar" aria-label="Боковое меню">
 			<div className="brand-row">
@@ -162,10 +165,7 @@ export default function App() {
 				<div className="history-content">
 					{chats.historyError && <button className="item" onClick={chats.list}>Загрузить историю заново</button>}
 					{!chats.historyError && !conversations.length && <div className="no-history">
-						<svg aria-hidden="true" width="48" height="38" viewBox="0 0 24 19" fill="currentColor" shapeRendering="crispEdges">
-							<path fillRule="evenodd" d="M2 1h16v1h1v1h1v9h-1v1h-1v1h-7v1H9v1H7v1H5v-3H2v-1H1v-1H0V3h1V2h1zM2 3v9h5v2h1v-1h2v-1h8V3z"/>
-							<path d="M5 7h2v2H5zM9 7h2v2H9zM13 7h2v2h-2zM21 5h1v1h1v9h-1v1h-2v3h-2v-1h-2v-1h-2v-1h-3v-1h5v1h2v1h1v-2h2z"/>
-						</svg>Здесь появятся<br />ваши диалоги
+						<Pixel name="history" size={48} />Здесь появятся<br />ваши диалоги
 					</div>}
 					{conversations.map(c => <div key={c.id} className={`thread${thread.id === c.id && page === "chat" ? " active" : ""}`}>
 						<button className="item" disabled={sending} title={c.title} onClick={() => openThread(c.id)}><Pixel name="chat" size={15} /><span className="truncate">{c.title}</span></button>
@@ -203,6 +203,7 @@ export default function App() {
 				</button>}
 				<span className="bar-line" /><Clock />
 			</header>
+			{account && <Announcements key={account.user.id} />}
 			<Agent key={editorKey} visible={page === "chat"} theme={theme} editor={editor} thread={thread} model={chats.model}
 				files={chats.files} openFiles={() => go("files")} enter={sendOnEnter} locked={!!account && !allowed}
 				unlock={allowed ? undefined : requireAccess} reload={() => void chats.open(thread.id)} send={chats.send} stop={chats.stop} />

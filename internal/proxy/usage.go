@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"time"
 )
 
 // useLLM frame/line size we are willing to keep while looking for usage
@@ -15,6 +16,9 @@ const maxUsageLine = 1 << 20
 // more than one line and always accepts all input, so it can tee a stream
 // without affecting it.
 type usageTracker struct {
+	now     func() time.Time
+	first   time.Time
+	last    time.Time
 	pending []byte
 	prompt  *int64
 	total   *int64
@@ -60,7 +64,16 @@ func (u *usageTracker) parseLine(line []byte) {
 	line = bytes.TrimSpace(line)
 	line = bytes.TrimPrefix(line, []byte("data:"))
 	line = bytes.TrimSpace(line)
-	if len(line) == 0 || line[0] != '{' || !bytes.Contains(line, []byte("usage")) {
+	if len(line) == 0 || line[0] != '{' {
+		return
+	}
+	if u.now != nil && hasContent(line) {
+		u.last = u.now()
+		if u.first.IsZero() {
+			u.first = u.last
+		}
+	}
+	if !bytes.Contains(line, []byte("usage")) {
 		return
 	}
 	if prompt, total := parseUsage(line); prompt != nil || total != nil {
@@ -97,7 +110,10 @@ type usageBlock struct {
 // Gemini (promptTokenCount) naming.
 func (u usageBlock) tokens() (prompt, total *int64) {
 	if u.PromptTokens != nil || u.TotalTokens != nil {
-		return u.PromptTokens, u.TotalTokens
+		if u.PromptTokens != nil {
+			return u.PromptTokens, u.TotalTokens
+		}
+		return u.InputTokens, u.TotalTokens
 	}
 	if u.InputTokens != nil || u.OutputTokens != nil {
 		prompt = u.InputTokens

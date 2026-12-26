@@ -176,7 +176,7 @@ func createFixture(t *testing.T, adminSrv *httptest.Server, upstreamKeys ...stri
 	adminJSON(t, adminSrv, http.MethodPost, "/admin/v1/users",
 		`{"email":"e2e@example.com","name":"E2E"}`, &user)
 	// Fixtures exercise routing/pool behaviour, not the contribution gate.
-	adminJSON(t, adminSrv, http.MethodPatch, "/admin/v1/users/"+user.ID.String(),
+	adminJSON(t, adminSrv, http.MethodPut, "/admin/v1/accounts/"+user.ID.String()+"/policy",
 		`{"rank":"premium"}`, nil)
 
 	var created struct {
@@ -352,6 +352,18 @@ func testAdminDistributionAndAudit(t *testing.T, dbPool *pgxpool.Pool, box *secr
 	if stats.Users != 1 || stats.ClientKeys != 1 || stats.Pool.Active != 2 ||
 		stats.Providers != 1 || stats.RequestsLast24h != 2 {
 		t.Fatalf("stats = %+v", stats)
+	}
+	var report struct {
+		Summary  struct{ Requests int }   `json:"summary"`
+		Timeline []struct{ Requests int } `json:"timeline"`
+	}
+	adminJSON(t, adminSrv, http.MethodGet, "/admin/v1/analytics?hours=24", "", &report)
+	total := 0
+	for _, bucket := range report.Timeline {
+		total += bucket.Requests
+	}
+	if report.Summary.Requests != 2 || total != 2 {
+		t.Fatalf("analytics summary and timeline disagree with the ledger: %+v", report)
 	}
 }
 
@@ -898,6 +910,19 @@ func testUserMiniApp(t *testing.T, dbPool *pgxpool.Pool) {
 	if status, body := call(http.MethodPut, "/app/v1/character", ownerToken, hero); status != http.StatusOK {
 		t.Fatalf("save hero: %d %s", status, body)
 	}
+	console := newAdminServer(t, dbPool, box)
+	adminJSON(t, console, http.MethodPut, "/admin/v1/game/"+owner.ID.String(), `{"scarf":"mint"}`, nil)
+	for _, token := range []string{ownerToken, strangerToken} {
+		status, data := call(http.MethodGet, "/app/v1/game", token, "")
+		var profile store.GameProfile
+		if status != 200 || json.Unmarshal(data, &profile) != nil || len(profile.Gear) != 5 ||
+			(token == ownerToken && profile.Cosmetic != "mint") || (token == strangerToken && profile.Cosmetic != "") {
+			t.Fatalf("game profile: %d %s", status, data)
+		}
+	}
+	if status, _ := adminCall(t, console, http.MethodPut, "/admin/v1/game", `{"gear":[]}`); status != 400 {
+		t.Fatalf("invalid gear accepted: %d", status)
+	}
 	relogin, _ := login(777001, "Owner")
 	for _, token := range []string{relogin, strangerToken} {
 		status, body := call(http.MethodGet, "/app/v1/me", token, "")
@@ -1137,7 +1162,7 @@ func testContributions(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 	shutdown()
 
 	// Premium rank is unlimited.
-	adminJSON(t, adminSrv, http.MethodPatch, "/admin/v1/users/"+login.User.ID.String(), `{"rank":"premium"}`, nil)
+	adminJSON(t, adminSrv, http.MethodPut, "/admin/v1/accounts/"+login.User.ID.String()+"/policy", `{"rank":"premium"}`, nil)
 	if e := entitlement(); !e.Unlimited || e.Rank != domain.RankPremium {
 		t.Fatalf("premium entitlement = %+v", e)
 	}
@@ -1165,7 +1190,7 @@ func testContributions(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 	})
 
 	// Back to a regular user: removing the contributed key closes access.
-	adminJSON(t, adminSrv, http.MethodPatch, "/admin/v1/users/"+login.User.ID.String(), `{"rank":"user"}`, nil)
+	adminJSON(t, adminSrv, http.MethodPut, "/admin/v1/accounts/"+login.User.ID.String()+"/policy", `{"rank":"user"}`, nil)
 	if status, body := userCall(http.MethodDelete, "/app/v1/upstream-keys/"+contributed.ID.String(), userToken, ""); status != http.StatusNoContent {
 		t.Fatalf("delete contributed key: status %d, body %s", status, body)
 	}
@@ -1190,6 +1215,26 @@ func testContributions(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 	var legacy []userapi.UpstreamKeyView
 	if status != http.StatusOK || json.Unmarshal(body, &legacy) != nil || len(legacy) != 1 || legacy[0].Email != "" || legacy[0].Label != "" {
 		t.Fatalf("legacy key without metadata: %d %s", status, body)
+	}
+	account := "/admin/v1/accounts/" + login.User.ID.String()
+	if status, _ := adminCall(t, adminSrv, http.MethodPut, account+"/policy", `{"rank":"admin"}`); status != http.StatusBadRequest {
+		t.Fatalf("staff rank accepted: %d", status)
+	}
+	adminJSON(t, adminSrv, http.MethodPut, account+"/policy",
+		fmt.Sprintf(`{"rank":"user","premium_until":%q,"daily_tokens":1}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339)), nil)
+	if e := entitlement(); e.Rank != domain.RankPremium {
+		t.Fatalf("temporary premium not active: %+v", e)
+	}
+	if status, body := proxyCall(t, proxyURL, http.MethodPost, "/openai/groq/chat/completions", clientKey.Key, `{"messages":[]}`); status != http.StatusTooManyRequests || !strings.Contains(body, "account daily token limit") {
+		t.Fatalf("premium bypassed account limit: %d %s", status, body)
+	}
+	adminJSON(t, adminSrv, http.MethodPost, account+"/suspension", `{"suspended":true}`, nil)
+	if status, _ := proxyCall(t, proxyURL, http.MethodPost, "/openai/groq/chat/completions", clientKey.Key, `{"messages":[]}`); status != http.StatusUnauthorized {
+		t.Fatalf("suspended client key: %d", status)
+	}
+	adminJSON(t, adminSrv, http.MethodPost, account+"/suspension", `{"suspended":false}`, nil)
+	if status, _ := userCall(http.MethodGet, "/app/v1/me", userToken, ""); status != http.StatusUnauthorized {
+		t.Fatalf("pre-suspension session restored: %d", status)
 	}
 	shutdown()
 }

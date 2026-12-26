@@ -13,6 +13,7 @@ export interface Hero {
 	hair_color: number;
 	outfit: number;
 	eyes: number;
+	cosmetic?: "gold" | "mint" | "pink";
 }
 
 // Keep the saved skin, hair and hair_color indices for existing characters.
@@ -31,9 +32,16 @@ export const equipment = [
 	{ level: 11, title: "Астрал", color: "#aa8dff", light: "#baffff", dark: "#6041c2", bonus: 21 },
 ];
 
-export function gearTier(level: number) {
-	const next = equipment.findIndex(gear => gear.level > level);
-	return (next < 0 ? equipment.length : next) - 1;
+export type Gear = typeof equipment;
+export interface GameProfile {
+	gear: Pick<Gear[number], "level" | "title" | "bonus">[];
+	cosmetic?: Hero["cosmetic"];
+	winter: boolean;
+}
+
+export function gearTier(level: number, items: Gear) {
+	const next = items.findIndex(gear => gear.level > level);
+	return (next < 0 ? items.length : next) - 1;
 }
 
 export function randomHero(): Hero {

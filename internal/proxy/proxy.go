@@ -143,7 +143,6 @@ func New(deps Deps) (*Proxy, error) {
 type attemptFailure struct {
 	status     int
 	retryAfter time.Duration
-	message    string
 }
 
 // keySource remembers where the client sent its key, so the upstream
@@ -183,6 +182,8 @@ func bearerToken(header string) string {
 }
 
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	inFlight.Add(1)
+	defer inFlight.Add(-1)
 	start := p.now()
 	requestID := httpapi.GetRequestID(r.Context())
 
@@ -192,48 +193,65 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"missing API key: use x-goog-api-key, Authorization: Bearer or the key query parameter")
 		return
 	}
-	identity, err := p.auth.Authenticate(r.Context(), authkey.Hash(rawKey))
+	userHeader := r.Header.Get("X-User-ID")
+	r.Header.Del("X-User-ID")
+	var identity domain.ClientIdentity
+	var err error
+	if userHeader != "" {
+		agent, ok := p.auth.(interface {
+			AuthenticateAgent(context.Context, []byte, uuid.UUID) (domain.ClientIdentity, error)
+		})
+		userID, parseErr := uuid.Parse(userHeader)
+		if !ok || parseErr != nil {
+			httpapi.WriteError(w, http.StatusUnauthorized, "invalid agent identity")
+			return
+		}
+		identity, err = agent.AuthenticateAgent(r.Context(), authkey.Hash(rawKey), userID)
+		if err == nil {
+			r = r.WithContext(WithChannel(r.Context(), "chat"))
+		}
+	} else {
+		identity, err = p.auth.Authenticate(r.Context(), authkey.Hash(rawKey))
+	}
 	if err != nil {
 		p.log.Debug("client authentication failed", "request_id", requestID, "error", err)
 		httpapi.WriteError(w, http.StatusUnauthorized, "invalid API key")
 		return
+	}
+	reject := func(status int, message string) {
+		now := p.now()
+		p.audit.Record(domain.AuditEntry{
+			RequestID: requestID, ClientKeyID: &identity.KeyID, Method: r.Method,
+			Path: r.URL.Path, Channel: channelOf(r), Model: modelFromPath(r.URL.Path),
+			StatusCode: status, Error: message, CreatedAt: now, LatencyMS: int(now.Sub(start).Milliseconds()),
+		})
+		httpapi.WriteError(w, status, message)
 	}
 	rpm := 0
 	unlimited := false
 	if p.quotas != nil {
 		decision, err := p.quotas.CheckQuota(r.Context(), identity.KeyID)
 		if err != nil {
-			// A quota lookup failure must not take the proxy down.
 			p.log.Warn("quota check failed", "request_id", requestID, "error", err)
+			httpapi.WriteError(w, http.StatusServiceUnavailable, "quota check unavailable")
+			return
 		} else {
 			rpm = decision.Limits.RPM
 			unlimited = decision.Unlimited
 			if decision.Reason != "" {
-				keyID := identity.KeyID
-				p.audit.Record(domain.AuditEntry{
-					RequestID:   requestID,
-					ClientKeyID: &keyID,
-					Method:      r.Method,
-					Path:        r.URL.Path,
-					Model:       modelFromPath(r.URL.Path),
-					StatusCode:  http.StatusTooManyRequests,
-					LatencyMS:   int(p.now().Sub(start).Milliseconds()),
-					Error:       decision.Reason,
-					CreatedAt:   p.now(),
-				})
-				httpapi.WriteError(w, http.StatusTooManyRequests, decision.Reason)
+				reject(http.StatusTooManyRequests, decision.Reason)
 				return
 			}
 		}
 	}
 	if !unlimited && p.limiter != nil && !p.limiter.Allow(identity.KeyID, rpm) {
-		httpapi.WriteError(w, http.StatusTooManyRequests, "rate limit exceeded")
+		reject(http.StatusTooManyRequests, "rate limit exceeded")
 		return
 	}
 
 	provider, upstreamPath, ok := p.router.Resolve(r.Context(), r.URL.Path)
 	if !ok {
-		httpapi.WriteError(w, http.StatusNotFound,
+		reject(http.StatusNotFound,
 			"unknown provider route: use /openai/<provider>/... for OpenAI-compatible providers")
 		return
 	}
@@ -248,18 +266,22 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	spooled, err := Spool(r.Body, p.spoolMemory, p.maxBodyBytes)
 	if err != nil {
 		if errors.Is(err, ErrBodyTooLarge) {
-			httpapi.WriteError(w, http.StatusRequestEntityTooLarge,
+			reject(http.StatusRequestEntityTooLarge,
 				fmt.Sprintf("request body exceeds %d bytes", p.maxBodyBytes))
 			return
 		}
 		p.log.Warn("cannot read request body", "request_id", requestID, "error", err)
-		httpapi.WriteError(w, http.StatusBadRequest, "cannot read request body")
+		reject(http.StatusBadRequest, "cannot read request body")
 		return
 	}
 	defer spooled.Cleanup()
 
 	target := targetURL(provider, upstreamPath, r.URL)
 	model := modelFromPath(upstreamPath)
+	if model == "" && strings.Contains(r.Header.Get("Content-Type"), "application/json") {
+		model = bodyModel(spooled)
+	}
+	var details []domain.Attempt
 	resourceName := resourceFromPath(r.Method, upstreamPath)
 
 	exclude := make([]uuid.UUID, 0, p.maxAttempts)
@@ -304,7 +326,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		applyUpstreamKey(req.Header, route, source)
 
+		sent := p.now()
 		resp, err := p.client.Do(req)
+		details = append(details, attempt(route.Key.ID, resp, p.now().Sub(sent)))
 		if err != nil {
 			lastErr = err
 			exclude = append(exclude, route.Key.ID)
@@ -320,11 +344,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		if isRetryableStatus(resp.StatusCode) && attempts < p.maxAttempts {
 			retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"), peek, p.now())
-			p.keys.ReportFailure(r.Context(), route.Key.ID, resp.StatusCode, retryAfter, truncate(string(peek), 512))
+			p.keys.ReportFailure(r.Context(), route.Key.ID, resp.StatusCode, retryAfter, http.StatusText(resp.StatusCode))
 			lastFailure = &attemptFailure{
 				status:     resp.StatusCode,
 				retryAfter: retryAfter,
-				message:    truncate(string(peek), 512),
 			}
 			exclude = append(exclude, route.Key.ID)
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
@@ -338,10 +361,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			p.keys.ReportSuccess(r.Context(), route.Key.ID)
 		} else if isRetryableStatus(resp.StatusCode) {
 			retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"), peek, p.now())
-			p.keys.ReportFailure(r.Context(), route.Key.ID, resp.StatusCode, retryAfter, truncate(string(peek), 512))
+			p.keys.ReportFailure(r.Context(), route.Key.ID, resp.StatusCode, retryAfter, http.StatusText(resp.StatusCode))
 		}
 
-		p.respond(w, r, resp, peek, route, identity, attempts, start, model, resourceName)
+		p.respond(w, r, resp, peek, route, identity, details, start, model, resourceName)
 		return
 	}
 
@@ -351,6 +374,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
 	}
 	entry := domain.AuditEntry{
+		Channel:        channelOf(r),
+		AttemptsDetail: details,
 		RequestID:      requestID,
 		ClientKeyID:    &identity.KeyID,
 		Method:         r.Method,
@@ -414,11 +439,9 @@ func (p *Proxy) failureResponse(lastErr error, lastFailure *attemptFailure) (sta
 
 // failureErrorText picks the most useful error message for the audit log.
 func (p *Proxy) failureErrorText(lastErr error, lastFailure *attemptFailure, fallback string) string {
-	if lastFailure != nil && lastFailure.message != "" && (lastErr == nil || errors.Is(lastErr, pool.ErrNoKeys)) {
-		return lastFailure.message
-	}
-	if lastErr != nil {
-		return lastErr.Error()
+	// Error bodies and transport errors can include credentials or prompts.
+	if lastFailure != nil && (lastErr == nil || errors.Is(lastErr, pool.ErrNoKeys)) {
+		return fmt.Sprintf("upstream HTTP %d", lastFailure.status)
 	}
 	return fallback
 }
@@ -444,7 +467,7 @@ func (p *Proxy) pickKey(ctx context.Context, provider domain.Provider, resourceN
 // entry once the body has been streamed.
 func (p *Proxy) respond(w http.ResponseWriter, r *http.Request, resp *http.Response,
 	peek []byte, route domain.Route, identity domain.ClientIdentity,
-	attempts int, start time.Time, model, resourceName string) {
+	details []domain.Attempt, start time.Time, model, resourceName string) {
 
 	defer resp.Body.Close()
 
@@ -460,7 +483,7 @@ func (p *Proxy) respond(w http.ResponseWriter, r *http.Request, resp *http.Respo
 		case strings.Contains(contentType, "text/event-stream") || strings.Contains(contentType, "ndjson"):
 			// Streamed responses are scanned line by line for usage metadata
 			// without buffering the whole stream.
-			streamUsage = &usageTracker{}
+			streamUsage = &usageTracker{now: p.now}
 		case strings.Contains(contentType, "application/json") || resourceName != "" || isUpload:
 			capture = newCaptureBuffer(captureLimit)
 		}
@@ -488,9 +511,12 @@ func (p *Proxy) respond(w http.ResponseWriter, r *http.Request, resp *http.Respo
 	}
 
 	var promptTokens, totalTokens *int64
+	var ttft *int
+	var tps *float64
 	if streamUsage != nil {
 		streamUsage.Flush()
 		promptTokens, totalTokens = streamUsage.Usage()
+		ttft, tps = streamUsage.timing(start, streamUsage.last)
 	} else if capture != nil {
 		promptTokens, totalTokens = parseUsage(capture.Bytes())
 	}
@@ -498,9 +524,9 @@ func (p *Proxy) respond(w http.ResponseWriter, r *http.Request, resp *http.Respo
 	errText := ""
 	switch {
 	case copyErr != nil:
-		errText = copyErr.Error()
+		errText = "stream interrupted"
 	case resp.StatusCode >= 400:
-		errText = truncate(string(peek), 512)
+		errText = http.StatusText(resp.StatusCode)
 	}
 
 	clientKeyID := identity.KeyID
@@ -514,7 +540,11 @@ func (p *Proxy) respond(w http.ResponseWriter, r *http.Request, resp *http.Respo
 		Model:          model,
 		StatusCode:     resp.StatusCode,
 		UpstreamStatus: resp.StatusCode,
-		Attempts:       attempts,
+		Attempts:       len(details),
+		AttemptsDetail: details,
+		Channel:        channelOf(r),
+		TTFTMS:         ttft,
+		TPS:            tps,
 		LatencyMS:      int(p.now().Sub(start).Milliseconds()),
 		PromptTokens:   promptTokens,
 		TotalTokens:    totalTokens,
@@ -585,7 +615,7 @@ func parseRetryAfter(header string, body []byte, now time.Time) time.Duration {
 var modelPathRe = regexp.MustCompile(`/models/([^/:]+)`)
 
 func modelFromPath(path string) string {
-	if m := modelPathRe.FindStringSubmatch(path); m != nil {
+	if m := modelPathRe.FindStringSubmatch(path); m != nil && modelName.MatchString(m[1]) {
 		return m[1]
 	}
 	return ""
@@ -642,11 +672,4 @@ var stickyResourceTypes = map[string]bool{
 	"cachedContents": true,
 	"batches":        true,
 	"tunedModels":    true,
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "..."
 }

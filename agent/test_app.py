@@ -29,6 +29,34 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
         )
         self.addAsyncCleanup(self.client.aclose)
 
+    async def test_internal_settings_require_gateway_and_preserve_user_attribution(self):
+        self.enterContext(patch.object(app, "LLM_KEY", "local-test-key"))
+        self.enterContext(patch.object(app, "_settings", app.AgentSettings()))
+        self.assertEqual((await self.client.get("/internal/settings")).status_code, 401)
+        headers = {"Authorization": "Bearer local-test-key"}
+        rejected = await self.client.put("/internal/settings", headers=headers, json={"provider": "https://example.com"})
+        self.assertEqual(rejected.status_code, 422)
+        response = await self.client.put("/internal/settings", headers=headers, json={
+            "provider": "groq", "model": "test/model", "temperature": 0.4, "sandbox": False,
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("local-test-key", (self.data / "settings.json").read_text())
+        config = app._runtime_config(self.uid, self.data, app._settings)
+        self.assertEqual(config.providers.randamu.extra_headers, {"X-User-ID": self.uid})
+        self.assertTrue(config.providers.randamu.api_base.endswith("/openai/groq"))
+        self.assertEqual(config.model_presets["Randamu"].model, "test/model")
+        self.assertEqual((await self.client.get("/agent/v1/conversations")).json()["model"], "test/model")
+
+    async def test_agent_stats_do_not_include_chat_or_file_contents(self):
+        self.enterContext(patch.object(app, "LLM_KEY", "internal"))
+        self.bot.run.return_value = RunResult(content="private", tools_used=[])
+        await self.client.post("/agent/v1/chat", json={"message": "personal"})
+        (app._workspace(self.uid) / "secret.txt").write_text("private")
+        url = f"/internal/users/{self.uid}"
+        self.assertEqual((await self.client.get(url)).status_code, 401)
+        response = await self.client.get(url, headers={"Authorization": "Bearer internal"})
+        self.assertEqual(response.json(), {"files": 1, "bytes": 7, "conversations": 1, "turns": 1})
+
     async def test_sdk_error_returns_bad_gateway_without_exposing_provider_details(self):
         self.bot.run.return_value = RunResult(content="", error="provider secret detail", stop_reason="error")
         with self.assertLogs(app.log, level="ERROR") as logs:

@@ -10,8 +10,15 @@
 	height: clamp(215px, 100dvh - 393px, min(51dvh, 590px));
 	container-type: size;
 }
-.scene canvas { position: absolute; top: 0; image-rendering: pixelated; z-index: -1; }
-.scene .hero-sprite { position: absolute; top: calc(var(--ground) - 42 * var(--px)); width: calc(48 * var(--px)); height: calc(48 * var(--px)); }
+.scene { background-repeat: repeat-x; image-rendering: pixelated; }
+.winter .scene::before {
+	content: ""; position: absolute; inset: 0; pointer-events: none;
+	background: url("/assets/pixel/snow.png") repeat;
+	background-size: calc(64 * var(--px)) calc(64 * var(--px));
+	animation: snowfall 6s steps(64) infinite;
+}
+@keyframes snowfall { to { background-position: 0 calc(64 * var(--px)); } }
+.scene .hero-sprite { position: absolute; top: calc(var(--ground) - 42 * var(--px)); --hero-size: calc(48 * var(--px)); }
 @keyframes sparkle { 0%, 80%, 100% { opacity: 1; } 30% { opacity: .14; } }
 .camp {
 	position: absolute; inset: 0; width: 100%; height: 100%; text-align: center;
@@ -33,12 +40,13 @@
 	position: absolute; left: calc(var(--cx) + 8 * var(--px)); top: calc(var(--ground) - 29 * var(--px));
 	width: calc(32 * var(--px)); aspect-ratio: 1; pointer-events: none;
 }
-.fire svg { display: block; width: 100%; }
-.flame-frame { opacity: 0; animation: flame .46s step-end infinite; }
-.flame-frame:first-of-type { opacity: 1; }
+.flame-frame {
+	display: block; height: 100%; background: url(/assets/pixel/campfire.png) 0 0 / 400% 100% no-repeat;
+	animation: flame .46s steps(4) infinite;
+}
 .fire i { position: absolute; bottom: calc(15 * var(--px)); width: var(--px); height: var(--px); background: #ffe96b; opacity: 0; animation: ember 2s steps(6) infinite; }
 .fire i:nth-child(even) { animation-duration: 2.6s; background: #ff922b; }
-@keyframes flame { 0% { opacity: 1; } 25%, 100% { opacity: 0; } }
+@keyframes flame { to { background-position-x: calc(400% / 3); } }
 @keyframes ember {
 	0% { opacity: 0; transform: translateY(0); }
 	20% { opacity: 1; transform: translateY(calc(-6 * var(--px))); }

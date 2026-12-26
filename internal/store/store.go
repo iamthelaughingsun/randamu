@@ -17,7 +17,8 @@ var (
 
 // Store wraps a PostgreSQL connection pool.
 type Store struct {
-	pool *pgxpool.Pool
+	pool      *pgxpool.Pool
+	agentHash []byte // Set once at startup, before accepting requests.
 }
 
 // New returns a Store backed by pool.

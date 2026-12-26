@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Check, ChevronLeft, ChevronRight, Dices, LockKeyhole, Shield, Swords, Wind } from "lucide-react";
 import {
-	classes, coats, equipment, eyeColors, furColors, gearTier, markingColors, outfitColors, randomHero, type Hero,
+	classes, coats, eyeColors, furColors, gearTier, markingColors, outfitColors, randomHero, type Hero,
 } from "./hero";
 import { useHero } from "./HeroState";
 import HeroSprite from "./HeroSprite";
@@ -25,12 +25,12 @@ interface EditorProps {
 }
 
 export default function HeroEditor({ theme, guest, save, contribute, close }: EditorProps) {
-	const { hero, level, created } = useHero();
+	const { hero, level, created, gear: equipment } = useHero();
 	const [draft, setDraft] = useState(hero);
 	const [preview, setPreview] = useState<number | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
-	const current = gearTier(level);
+	const current = gearTier(level, equipment);
 	const tier = preview ?? current;
 	const gear = equipment[tier];
 	const next = equipment[current + 1];
@@ -88,7 +88,7 @@ export default function HeroEditor({ theme, guest, save, contribute, close }: Ed
 				<div className="hero-name">
 					<label htmlFor="hero-name" className="caption">Имя героя</label>
 					<input id="hero-name" className="input" value={draft.name} autoComplete="off" required placeholder="От 1 до 24 символов" aria-invalid={!valid} onChange={e => setDraft({ ...draft, name: e.target.value })} />
-					<button className="secondary" type="button" aria-label="Случайный герой" title="Случайный герой" onClick={() => setDraft(randomHero())}><Dices size={21}/></button>
+					<button className="secondary" type="button" aria-label="Случайный герой" title="Случайный герой" onClick={() => setDraft({...randomHero(), cosmetic: hero.cosmetic})}><Dices size={21}/></button>
 					{!valid && <small role="alert">Введите имя от 1 до 24 символов.</small>}
 				</div>
 				<div className="hero-class" role="group" aria-label="Класс героя">
@@ -117,6 +117,7 @@ export default function HeroEditor({ theme, guest, save, contribute, close }: Ed
 				</div>
 			</fieldset> : <div className="gear-list">
 				<p>Новый уникальный ключ после проверки даёт один уровень. Лучший комплект надевается автоматически. Можно примерить любой.</p>
+				{level > 1 && <p className="hero-achievement">Достижение: {level >= 11 ? "Хранитель пула" : level >= 4 ? "Верный союзник" : "Первый вклад"}</p>}
 				{equipment.map((item, i) => <button key={item.title} type="button" aria-pressed={tier === i} onClick={() => setPreview(i)}>
 					<HeroSprite hero={draft} tier={i} size={48}/>
 					<span><b style={{color:item.color}}>{item.title}</b> · Ур. {item.level}<small>{i === current ? "Надето" : i < current ? "Открыто" : `Нужно ещё ключей: ${item.level - level}`}</small></span>

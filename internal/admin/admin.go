@@ -1,5 +1,5 @@
 // Package admin implements the administrative HTTP API: provider, user and
-// key management plus pool statistics. It is protected by a static admin token.
+// key management plus pool statistics. Access requires an owner token or a Telegram session.
 package admin
 
 import (
@@ -26,6 +26,9 @@ import (
 
 // Store is the persistence dependency of the admin API.
 type Store interface {
+	ConsoleStore
+	accessStore
+
 	CreateProvider(ctx context.Context, name string, kind domain.ProviderKind,
 		baseURL, pathPrefix, description string, defaultDailyTokens int64) (domain.Provider, error)
 	ListProviders(ctx context.Context) ([]domain.Provider, error)
@@ -36,8 +39,6 @@ type Store interface {
 
 	CreateUser(ctx context.Context, email, name string) (domain.User, error)
 	ListUsers(ctx context.Context) ([]domain.User, error)
-	SetUserRank(ctx context.Context, id uuid.UUID, rank string) error
-	EnsureTelegramAdmin(ctx context.Context, telegramID int64) (domain.User, error)
 	CreateClientKey(ctx context.Context, userID uuid.UUID, name string, keyHash []byte, prefix string,
 		limits domain.ClientKeyLimits) (domain.ClientKey, error)
 	ListClientKeys(ctx context.Context) ([]domain.ClientKey, error)
@@ -59,12 +60,16 @@ type Store interface {
 
 // Handler serves /admin/v1 routes.
 type Handler struct {
-	store Store
-	box   *secrets.Box
-	token string
-	log   *slog.Logger
-	mux   *http.ServeMux
-	tg    *telegramAuth
+	store    Store
+	box      *secrets.Box
+	token    string
+	log      *slog.Logger
+	mux      *http.ServeMux
+	tg       *telegramAuth
+	policy   map[string]string
+	alerts   alertRuntime
+	agentURL string
+	agentKey string
 }
 
 // New builds the admin handler and registers its routes.
@@ -74,47 +79,38 @@ func New(st Store, box *secrets.Box, adminToken string, log *slog.Logger) *Handl
 	}
 	h := &Handler{store: st, box: box, token: adminToken, log: log, mux: http.NewServeMux()}
 
-	h.mux.HandleFunc("GET /admin/v1/providers", h.listProviders)
-	h.mux.HandleFunc("POST /admin/v1/providers", h.createProvider)
-	h.mux.HandleFunc("GET /admin/v1/providers/{id}", h.getProvider)
-	h.mux.HandleFunc("PATCH /admin/v1/providers/{id}", h.updateProvider)
-	h.mux.HandleFunc("DELETE /admin/v1/providers/{id}", h.deleteProvider)
+	h.policy = make(map[string]string)
+	h.route("GET /admin/v1/providers", "support", h.listProviders)
+	h.route("POST /admin/v1/providers", "owner", h.createProvider)
+	h.route("GET /admin/v1/providers/{id}", "support", h.getProvider)
+	h.route("PATCH /admin/v1/providers/{id}", "owner", h.updateProvider)
+	h.route("DELETE /admin/v1/providers/{id}", "owner", h.deleteProvider)
 
-	h.mux.HandleFunc("GET /admin/v1/users", h.listUsers)
-	h.mux.HandleFunc("POST /admin/v1/users", h.createUser)
-	h.mux.HandleFunc("PATCH /admin/v1/users/{id}", h.updateUser)
-	h.mux.HandleFunc("POST /admin/v1/users/{id}/client-keys", h.createClientKey)
-	h.mux.HandleFunc("GET /admin/v1/client-keys", h.listClientKeys)
-	h.mux.HandleFunc("PATCH /admin/v1/client-keys/{id}", h.updateClientKey)
-	h.mux.HandleFunc("GET /admin/v1/client-keys/{id}/usage", h.clientKeyUsage)
-	h.mux.HandleFunc("DELETE /admin/v1/client-keys/{id}", h.revokeClientKey)
+	h.route("GET /admin/v1/users", "support", h.listUsers)
+	h.route("POST /admin/v1/users", "admin", h.createUser)
+	h.route("POST /admin/v1/users/{id}/client-keys", "owner", h.createClientKey)
+	h.route("GET /admin/v1/client-keys", "support", h.listClientKeys)
+	h.route("PATCH /admin/v1/client-keys/{id}", "admin", h.updateClientKey)
+	h.route("GET /admin/v1/client-keys/{id}/usage", "support", h.clientKeyUsage)
+	h.route("DELETE /admin/v1/client-keys/{id}", "moderator", h.revokeClientKey)
 
-	h.mux.HandleFunc("GET /admin/v1/upstream-keys", h.listUpstreamKeys)
-	h.mux.HandleFunc("GET /admin/v1/upstream-keys/export", h.exportUpstreamKeys)
-	h.mux.HandleFunc("POST /admin/v1/upstream-keys/import", h.importUpstreamKeys)
-	h.mux.HandleFunc("POST /admin/v1/upstream-keys", h.createUpstreamKey)
-	h.mux.HandleFunc("POST /admin/v1/upstream-keys/{id}/enable", h.enableUpstreamKey)
-	h.mux.HandleFunc("POST /admin/v1/upstream-keys/{id}/disable", h.disableUpstreamKey)
-	h.mux.HandleFunc("DELETE /admin/v1/upstream-keys/{id}", h.deleteUpstreamKey)
+	h.route("GET /admin/v1/upstream-keys", "support", h.listUpstreamKeys)
+	h.route("GET /admin/v1/upstream-keys/export", "owner", h.exportUpstreamKeys)
+	h.route("POST /admin/v1/upstream-keys/import", "owner", h.importUpstreamKeys)
+	h.route("POST /admin/v1/upstream-keys", "admin", h.createUpstreamKey)
+	h.route("POST /admin/v1/upstream-keys/{id}/enable", "admin", h.enableUpstreamKey)
+	h.route("POST /admin/v1/upstream-keys/{id}/disable", "admin", h.disableUpstreamKey)
+	h.route("DELETE /admin/v1/upstream-keys/{id}", "admin", h.deleteUpstreamKey)
 
-	h.mux.HandleFunc("GET /admin/v1/stats", h.stats)
-	h.mux.HandleFunc("GET /admin/v1/logs", h.listLogs)
-	h.mux.HandleFunc("POST /admin/v1/auth/telegram", h.telegramAuth)
+	h.route("GET /admin/v1/stats", "support", h.stats)
+	h.route("GET /admin/v1/logs", "moderator", h.listLogs)
+	h.route("GET /admin/v1/me", "support", h.me)
+	h.route("GET /admin/v1/staff", "owner", h.listStaff)
+	h.route("PUT /admin/v1/staff", "owner", h.putStaff)
+	h.route("DELETE /admin/v1/staff", "owner", h.deleteStaff)
+	h.route("GET /admin/v1/audit", "admin", h.listAudit)
+	h.registerConsole()
 	return h
-}
-
-// ServeHTTP enforces the admin token (or a Telegram admin session) on the
-// /admin/v1 API. The admin UI itself is served by internal/webui.
-func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodPost && r.URL.Path == "/admin/v1/auth/telegram" {
-		h.mux.ServeHTTP(w, r)
-		return
-	}
-	if !h.authorized(httpapi.APIKey(r)) {
-		httpapi.WriteError(w, http.StatusUnauthorized, "valid admin token required")
-		return
-	}
-	h.mux.ServeHTTP(w, r)
 }
 
 func tokenEqual(got, want string) bool {
@@ -327,34 +323,6 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 type createdClientKey struct {
 	domain.ClientKey
 	Key string `json:"key"` // shown exactly once
-}
-
-func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request) {
-	id, ok := h.pathID(w, r)
-	if !ok {
-		return
-	}
-	var body struct {
-		Rank string `json:"rank"`
-	}
-	if err := httpapi.ReadJSON(w, r, &body); err != nil {
-		httpapi.WriteError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	rank := strings.TrimSpace(body.Rank)
-	if rank != domain.RankUser && rank != domain.RankPremium && rank != domain.RankAdmin {
-		httpapi.WriteError(w, http.StatusBadRequest, "rank must be user, premium or admin")
-		return
-	}
-	if err := h.store.SetUserRank(r.Context(), id, rank); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			httpapi.WriteError(w, http.StatusNotFound, "user not found")
-			return
-		}
-		h.internal(w, "set user rank", err)
-		return
-	}
-	httpapi.WriteJSON(w, http.StatusOK, map[string]any{"id": id, "rank": rank})
 }
 
 func (h *Handler) createClientKey(w http.ResponseWriter, r *http.Request) {

@@ -76,7 +76,8 @@ func TestTelegramAuthEndpoint(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.Token == "" || payload.User.ID != adminID || !h.authorized(payload.Token) {
+	actor, err := h.authenticate(t.Context(), payload.Token)
+	if err != nil || payload.Token == "" || payload.User.ID != adminID || actor.Role != "owner" || actor.TelegramID != adminID {
 		t.Fatalf("login response = %s", body)
 	}
 	if payload.Token == h.token {
@@ -84,7 +85,7 @@ func TestTelegramAuthEndpoint(t *testing.T) {
 	}
 	// A user-role session must not open the admin API.
 	userToken := h.tg.sessions.Issue(tgauth.RoleUser, adminID, time.Now().Add(time.Hour))
-	if h.authorized(userToken) {
+	if actor, err := h.authenticate(t.Context(), userToken); err != nil || actor.Role != "" {
 		t.Fatal("user-role session must not authorize the admin API")
 	}
 
@@ -98,7 +99,7 @@ func TestTelegramAuthEndpoint(t *testing.T) {
 
 	unconfigured := httptest.NewServer(New(nil, nil, "admin-token", nil))
 	defer unconfigured.Close()
-	resp, err := http.Post(unconfigured.URL+"/admin/v1/auth/telegram", "application/json", strings.NewReader(`{"init_data":"x"}`))
+	resp, err = http.Post(unconfigured.URL+"/admin/v1/auth/telegram", "application/json", strings.NewReader(`{"init_data":"x"}`))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -58,6 +58,7 @@ func (p *Proxy) serveWebSocket(w http.ResponseWriter, r *http.Request, identity 
 	attempts := 0
 	var lastErr error
 	var lastFailure *attemptFailure
+	var details []domain.Attempt
 
 	for attempts < p.maxAttempts {
 		route, ok := p.pickKey(r.Context(), provider, "", attempts == 0, exclude)
@@ -69,7 +70,9 @@ func (p *Proxy) serveWebSocket(w http.ResponseWriter, r *http.Request, identity 
 		}
 		attempts++
 
+		sent := p.now()
 		upstreamConn, upstreamReader, resp, err := p.dialWebSocketUpstream(r, route, upstreamPath)
+		details = append(details, attempt(route.Key.ID, resp, p.now().Sub(sent)))
 		if err != nil {
 			lastErr = err
 			exclude = append(exclude, route.Key.ID)
@@ -105,6 +108,8 @@ func (p *Proxy) serveWebSocket(w http.ResponseWriter, r *http.Request, identity 
 				StatusCode:     http.StatusSwitchingProtocols,
 				UpstreamStatus: http.StatusSwitchingProtocols,
 				Attempts:       attempts,
+				AttemptsDetail: details,
+				Channel:        channelOf(r),
 				LatencyMS:      int(p.now().Sub(start).Milliseconds()),
 				PromptTokens:   promptTokens,
 				TotalTokens:    totalTokens,
@@ -115,11 +120,10 @@ func (p *Proxy) serveWebSocket(w http.ResponseWriter, r *http.Request, identity 
 
 		peek, _ := io.ReadAll(io.LimitReader(resp.Body, peekLimit))
 		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"), peek, p.now())
-		p.keys.ReportFailure(r.Context(), route.Key.ID, resp.StatusCode, retryAfter, truncate(string(peek), 512))
+		p.keys.ReportFailure(r.Context(), route.Key.ID, resp.StatusCode, retryAfter, http.StatusText(resp.StatusCode))
 		lastFailure = &attemptFailure{
 			status:     resp.StatusCode,
 			retryAfter: retryAfter,
-			message:    truncate(string(peek), 512),
 		}
 		exclude = append(exclude, route.Key.ID)
 		_ = resp.Body.Close()
@@ -142,6 +146,8 @@ func (p *Proxy) serveWebSocket(w http.ResponseWriter, r *http.Request, identity 
 		StatusCode:     status,
 		UpstreamStatus: 0,
 		Attempts:       attempts,
+		AttemptsDetail: details,
+		Channel:        channelOf(r),
 		LatencyMS:      int(p.now().Sub(start).Milliseconds()),
 		Error:          p.failureErrorText(lastErr, lastFailure, message),
 		CreatedAt:      p.now(),

@@ -19,17 +19,27 @@ func (s *Store) CreateUser(ctx context.Context, email, name string) (domain.User
 	return u, mapError(err)
 }
 
-// GetOrCreateTelegramUser finds the user bound to a Telegram account or
-// creates one. The display name is filled on first login.
-func (s *Store) GetOrCreateTelegramUser(ctx context.Context, telegramID int64, name string) (domain.User, error) {
+const effectiveRank = `CASE WHEN rank = 'user' AND premium_until > now() THEN 'premium' ELSE rank END`
+
+func (s *Store) LoginTelegramUser(ctx context.Context, telegramID int64, name string, authDate int64) (domain.User, int64, error) {
 	u := domain.User{ID: uuid.New(), Name: name, TelegramID: &telegramID}
+	var version int64
 	err := s.pool.QueryRow(ctx,
 		`INSERT INTO users (id, telegram_id, name) VALUES ($1, $2, $3)
 		 ON CONFLICT (telegram_id) DO UPDATE
 		 SET name = CASE WHEN users.name = '' THEN EXCLUDED.name ELSE users.name END
-		 RETURNING id, COALESCE(email, ''), name, rank, created_at`,
-		u.ID, telegramID, name,
-	).Scan(&u.ID, &u.Email, &u.Name, &u.Rank, &u.CreatedAt)
+		 WHERE NOT users.suspended AND (users.sessions_revoked_at IS NULL OR users.sessions_revoked_at < to_timestamp($4))
+		 RETURNING id, COALESCE(email, ''), name, `+effectiveRank+`, created_at, session_version`,
+		u.ID, telegramID, name, float64(authDate),
+	).Scan(&u.ID, &u.Email, &u.Name, &u.Rank, &u.CreatedAt, &version)
+	return u, version, mapError(err)
+}
+
+func (s *Store) SessionUser(ctx context.Context, telegramID, version int64) (domain.User, error) {
+	u := domain.User{TelegramID: &telegramID}
+	err := s.pool.QueryRow(ctx, `SELECT id, COALESCE(email, ''), name, `+effectiveRank+`, created_at
+		FROM users WHERE telegram_id = $1 AND session_version = $2 AND NOT suspended`, telegramID, version).
+		Scan(&u.ID, &u.Email, &u.Name, &u.Rank, &u.CreatedAt)
 	return u, mapError(err)
 }
 
@@ -44,18 +54,6 @@ func (s *Store) EnsureTelegramAdmin(ctx context.Context, telegramID int64) (doma
 		u.ID, telegramID,
 	).Scan(&u.ID, &u.Email, &u.Name, &u.Rank, &u.CreatedAt)
 	return u, mapError(err)
-}
-
-// SetUserRank changes the rank of a user.
-func (s *Store) SetUserRank(ctx context.Context, id uuid.UUID, rank string) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE users SET rank = $2 WHERE id = $1`, id, rank)
-	if err != nil {
-		return mapError(err)
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 const characterColumns = `character_data,
@@ -79,7 +77,7 @@ func (s *Store) SaveCharacter(ctx context.Context, id uuid.UUID, hero domain.Cha
 func (s *Store) ListUsers(ctx context.Context) ([]domain.User, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT id, COALESCE(email, ''), name, rank, created_at, telegram_id
-		 FROM users ORDER BY created_at`)
+		 FROM users WHERE email IS DISTINCT FROM 'agent@randamu.local' ORDER BY created_at`)
 	if err != nil {
 		return nil, mapError(err)
 	}

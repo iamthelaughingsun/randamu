@@ -374,7 +374,7 @@ func (s *Store) UpstreamKeyCapacityToday(ctx context.Context, keyID uuid.UUID) (
 // rest goes to the shared pool. Premium users and admins are unlimited.
 func (s *Store) UserEntitlement(ctx context.Context, userID uuid.UUID) (domain.Entitlement, error) {
 	var rank string
-	if err := s.pool.QueryRow(ctx, `SELECT rank FROM users WHERE id = $1`, userID).Scan(&rank); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT `+effectiveRank+` FROM users WHERE id = $1 AND NOT suspended`, userID).Scan(&rank); err != nil {
 		return domain.Entitlement{}, mapError(err)
 	}
 	e := domain.Entitlement{Rank: rank}
