@@ -17,6 +17,9 @@ type toolCall struct {
 		Name      string `json:"name"`
 		Arguments string `json:"arguments"`
 	} `json:"function"`
+	// ExtraContent carries provider metadata (Gemini thought_signature);
+	// it must be echoed back verbatim or the follow-up call fails.
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
 type chatMessage struct {
@@ -128,7 +131,11 @@ func (s *Server) runAgent(ctx context.Context, uid, ws string, settings AgentSet
 		if len(calls) == 0 {
 			return strings.TrimSpace(content), used, nil
 		}
-		messages = append(messages, chatMessage{Role: "assistant", Content: content, ToolCalls: calls})
+		var assistantContent any
+		if content != "" {
+			assistantContent = content
+		}
+		messages = append(messages, chatMessage{Role: "assistant", Content: assistantContent, ToolCalls: calls})
 		for _, c := range calls {
 			if ctx.Err() != nil {
 				return "", nil, ctx.Err()

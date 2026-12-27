@@ -259,7 +259,7 @@ func TestToolLoopAndSandboxFiles(t *testing.T) {
 	defer sandbox.Close()
 	env.srv.sandbox = newSandboxClient(sandbox.URL)
 
-	toolCall := `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"sandbox_exec","arguments":"{\"command\":\"make report\"}"}}]}}]}`
+	toolCall := `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","extra_content":{"google":{"thought_signature":"sig123"}},"function":{"name":"sandbox_exec","arguments":"{\"command\":\"make report\"}"}}]}}]}`
 	env.llm.replies = []string{toolCall, okReply("done")}
 	resp := env.do("POST", "/agent/v1/chat", testUID, map[string]any{"message": "make a report"}, "")
 	if resp.StatusCode != http.StatusOK {
@@ -283,15 +283,26 @@ func TestToolLoopAndSandboxFiles(t *testing.T) {
 	}
 	// The second LLM request must contain the assistant tool call and tool result.
 	second := env.llm.requests[1]["messages"].([]any)
-	foundTool := false
+	foundTool, foundSignature := false, false
 	for _, m := range second {
 		mm := m.(map[string]any)
 		if mm["role"] == "tool" && mm["tool_call_id"] == "call_1" && strings.Contains(mm["content"].(string), "report.txt") {
 			foundTool = true
 		}
+		if mm["role"] == "assistant" {
+			if calls, ok := mm["tool_calls"].([]any); ok && len(calls) == 1 {
+				extra := calls[0].(map[string]any)["extra_content"].(map[string]any)
+				if extra["google"].(map[string]any)["thought_signature"] == "sig123" {
+					foundSignature = true
+				}
+			}
+		}
 	}
 	if !foundTool {
 		t.Fatalf("tool result missing from second request: %v", second)
+	}
+	if !foundSignature {
+		t.Fatalf("thought_signature must be echoed back: %v", second)
 	}
 }
 
