@@ -151,10 +151,11 @@ randamu запоминает, сколько токенов он отдал за
 **Мои файлы** содержит результаты работы агента во всех диалогах пользователя.
 Удаление чата очищает его контекст и историю, но не удаляет файлы.
 
-- `agent/` — Python-сервис на [nanobot](https://github.com/HKUDS/nanobot) SDK: на каждого
-  пользователя свой `Nanobot` и свой workspace `/data/agent/users/<user_id>/workspace`
-  (файлы, память и сессии раздельны). LLM — через пул randamu (`/v1beta/openai`, внутренний
-  ключ `RANDAMU_AGENT_KEY` с рангом admin).
+- `agent/` — Go-сервис (distroless, без shell, uid 10002): на каждого пользователя свой
+  workspace `/data/agent/users/<user_id>/workspace` и файл истории `history.json`;
+  tool-loop с инструментами `sandbox_exec`, `read_file`, `write_file`, `list_files`.
+  LLM — через пул randamu (`/v1beta/openai`, внутренний ключ `RANDAMU_AGENT_KEY` с рангом
+  admin); админка управляет моделью, провайдером и лимитами через `/internal/settings`.
 - `sandbox/` — один общий Docker-контейнер для выполнения кода: сеть отключена (internal
   network), non-root, read-only rootfs, лимиты CPU/RAM/времени; каждый запрос — свежий
   `/tmp/job-*`, после выполнения каталог удаляется. В образе: python3 (python-docx, openpyxl,
@@ -168,7 +169,9 @@ randamu запоминает, сколько токенов он отдал за
 
 Переменные: `RANDAMU_AGENT_URL` (внутренний адрес agent, по умолчанию `http://agent:8000`),
 `RANDAMU_AGENT_KEY` (клиентский ключ `rnd_…`, которым агент ходит в пул; создаётся
-автоматически при старте), `RANDAMU_LLM_MODEL` (по умолчанию `gemini-2.5-flash`).
+автоматически при старте), `RANDAMU_LLM_MODEL` (по умолчанию `gemini-3.5-flash-lite`).
+Оба образа — `randamu` и `agent` — собираются на `gcr.io/distroless/static-debian12`
+(healthcheck через подкоманду `healthcheck` самого бинарника).
 
 ## Возможности
 

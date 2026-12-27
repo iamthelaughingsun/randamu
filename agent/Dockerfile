@@ -1,19 +1,28 @@
-FROM python:3.12-slim
+# syntax=docker/dockerfile:1
 
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
-    HOME=/data/agent/home \
+FROM golang:1.26-alpine AS build
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY agent/ ./agent/
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/agent ./agent \
+    && mkdir -p /out/data/home /out/data/users \
+    && chown -R 10002:10002 /out/data
+
+# Distroless runtime: static Go binary, no shell. Keep uid 10002 so existing
+# agentdata volumes created by the former Python image stay writable.
+FROM gcr.io/distroless/static-debian12
+
+ENV HOME=/data/agent/home \
     AGENT_DATA_DIR=/data/agent \
     SANDBOX_URL=http://sandbox:8000
 
-RUN useradd --create-home --uid 10002 agent && mkdir -p /data/agent/home /data/agent/users \
-    && chown -R agent:agent /data/agent
+COPY --from=build /out/agent /agent
+COPY --from=build --chown=10002:10002 /out/data /data/agent
 
-COPY requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r /app/requirements.txt
-
-COPY app.py /app/app.py
-
-USER agent
-WORKDIR /app
+USER 10002:10002
 EXPOSE 8000
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+
+ENTRYPOINT ["/agent"]

@@ -40,7 +40,7 @@ services:
     expose:
       - "8080"
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      test: ["CMD", "/usr/local/bin/randamu", "healthcheck"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -48,9 +48,11 @@ services:
       driver: json-file
       options: {max-size: "20m", max-file: "5"}
 
-  # AI agent: nanobot SDK, one isolated workspace per user.
+  # AI agent: Go service, one isolated workspace per user.
   agent:
-    build: ./agent
+    build:
+      context: .
+      dockerfile: agent/Dockerfile
     restart: unless-stopped
     depends_on:
       - randamu
@@ -67,6 +69,11 @@ services:
       - internal
     expose:
       - "8000"
+    healthcheck:
+      test: ["CMD", "/agent", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     logging:
       driver: json-file
       options: {max-size: "20m", max-file: "5"}
