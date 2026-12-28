@@ -151,8 +151,8 @@ dialog::backdrop { background: #070611a6; }
 
 .pixel-icon, .mascot { display: block; flex-shrink: 0; image-rendering: pixelated; }
 .mascot { object-fit: contain; }
-@keyframes bob { 0%, 100% { translate: 0 -3px; } 50% { translate: 0 3px; } }
-.waiting .mascot { animation: bob .8s steps(4) infinite; }
+@keyframes bob { 0%, 100% { transform: translateY(-3px); } 50% { transform: translateY(3px); } }
+.waiting .mascot { animation: bob 1.8s ease-in-out infinite; }
 .desktop.still *, .desktop.still *::before, .desktop.still *::after { animation: none !important; transition: none !important; }
 @media (prefers-reduced-motion: reduce) {
 	*, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }

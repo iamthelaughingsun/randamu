@@ -5,9 +5,14 @@
 	padding-bottom: env(safe-area-inset-bottom);
 }
 .welcome { overflow-y: auto; overflow-x: hidden; }
-.welcome-face { display: grid; place-items: center; padding-top: clamp(4px, 3dvh, 28px); }
-.welcome-face .mascot { width: clamp(140px, min(28dvh, 52vw), 260px); height: auto; animation: float 3.6s steps(4) infinite; filter: drop-shadow(0 8px 26px color-mix(in srgb, var(--accent) 22%, transparent)); }
-@keyframes float { 0%, 100% { translate: 0 -4px; } 50% { translate: 0 4px; } }
+.welcome-face { position: relative; display: grid; place-items: center; padding-top: clamp(4px, 3dvh, 28px); }
+.welcome-face::before {
+	content: ''; position: absolute; width: clamp(220px, min(44dvh, 84vw), 420px); aspect-ratio: 1;
+	border-radius: 50%; pointer-events: none;
+	background: radial-gradient(closest-side, color-mix(in srgb, var(--accent) 22%, transparent), transparent 72%);
+}
+.welcome-face .mascot { position: relative; z-index: 1; width: clamp(140px, min(28dvh, 52vw), 260px); height: auto; animation: float 4.2s ease-in-out infinite; }
+@keyframes float { 0%, 100% { transform: translateY(-4px); } 50% { transform: translateY(4px); } }
 .headline {
 	position: relative; text-align: center; font: 600 clamp(36px, 5.4dvh, 58px)/1.15 var(--pixel);
 	letter-spacing: -1.3px; margin: clamp(8px, 1.6dvh, 18px) 0 clamp(20px, 3.1dvh, 34px);
