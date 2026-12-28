@@ -118,11 +118,6 @@ func (s *Store) CreateUpstreamKey(ctx context.Context, providerID uuid.UUID, own
 		`WITH added AS (
 		   INSERT INTO upstream_keys (id, provider_id, owner_user_id, label, key_ciphertext, key_fingerprint, daily_tokens, contributor_email)
 		   VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, '')) RETURNING `+upstreamKeyColumns+`
-		 ), credited AS (
-		   INSERT INTO character_credits (user_id, token)
-		   SELECT owner_user_id, character_credit(owner_user_id, key_fingerprint)
-		   FROM added WHERE owner_user_id IS NOT NULL
-		   ON CONFLICT DO NOTHING
 		 )
 		 SELECT `+upstreamKeyColumns+` FROM added`,
 		k.ID, k.ProviderID, k.OwnerUserID, k.Label, ciphertext, k.Fingerprint, k.DailyTokens, email,

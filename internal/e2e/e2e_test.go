@@ -940,54 +940,6 @@ func testUserMiniApp(t *testing.T, dbPool *pgxpool.Pool) {
 
 	// Another Telegram user cannot see or revoke someone else's key.
 	strangerToken, _ := login(777002, "Stranger")
-	const hero = `{"name":"  Искра  ","class":"mage","skin":0,"hair":5,"hair_color":7,"outfit":2,"eyes":1}`
-	if status, _ := call(http.MethodPut, "/app/v1/character", "", hero); status != http.StatusUnauthorized {
-		t.Fatalf("anonymous character edit: %d", status)
-	}
-	for _, invalid := range []string{
-		strings.Replace(hero, `"skin":0`, `"skin":6`, 1),
-		strings.Replace(hero, `"eyes":1`, `"eyes":null`, 1),
-		strings.Replace(hero, `"hair":5,`, "", 1),
-		strings.Replace(hero, "mage", "admin", 1),
-		strings.Replace(hero, "Искра", "", 1),
-		strings.Replace(hero, "Искра", strings.Repeat("я", 25), 1),
-		strings.Replace(hero, "}", `,"hero_level":99}`, 1),
-	} {
-		if status, _ := call(http.MethodPut, "/app/v1/character", ownerToken, invalid); status != http.StatusBadRequest {
-			t.Fatalf("invalid character %s: %d", invalid, status)
-		}
-	}
-	if status, body := call(http.MethodPut, "/app/v1/character", ownerToken, hero); status != http.StatusOK {
-		t.Fatalf("save hero: %d %s", status, body)
-	}
-	console := newAdminServer(t, dbPool, box)
-	adminJSON(t, console, http.MethodPut, "/admin/v1/game/"+owner.ID.String(), `{"scarf":"mint"}`, nil)
-	for _, token := range []string{ownerToken, strangerToken} {
-		status, data := call(http.MethodGet, "/app/v1/game", token, "")
-		var profile store.GameProfile
-		if status != 200 || json.Unmarshal(data, &profile) != nil || len(profile.Gear) != 5 ||
-			(token == ownerToken && profile.Cosmetic != "mint") || (token == strangerToken && profile.Cosmetic != "") {
-			t.Fatalf("game profile: %d %s", status, data)
-		}
-	}
-	if status, _ := adminCall(t, console, http.MethodPut, "/admin/v1/game", `{"gear":[]}`); status != 400 {
-		t.Fatalf("invalid gear accepted: %d", status)
-	}
-	relogin, _ := login(777001, "Owner")
-	for _, token := range []string{relogin, strangerToken} {
-		status, body := call(http.MethodGet, "/app/v1/me", token, "")
-		var profile domain.CharacterProfile
-		if status != http.StatusOK || json.Unmarshal(body, &profile) != nil || profile.HeroLevel != 1 {
-			t.Fatalf("read character: %d %s", status, body)
-		}
-		if token == strangerToken {
-			if profile.Character != nil {
-				t.Fatal("foreign character visible")
-			}
-		} else if c := profile.Character; c == nil || c.Name != "Искра" || c.Class != "mage" || c.Skin == nil || *c.Skin != 0 || c.HairColor == nil || *c.HairColor != 7 {
-			t.Fatalf("saved character lost: %s", body)
-		}
-	}
 	if status, _ := call(http.MethodDelete, "/app/v1/client-keys/"+created.ID, strangerToken, ""); status != http.StatusNotFound {
 		t.Fatalf("foreign revoke: status %d", status)
 	}
@@ -1087,13 +1039,8 @@ func testContributions(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 		t.Fatal(err)
 	}
 	userToken := login.Token
-	checkLevel := func(want int) {
-		t.Helper()
-		status, data := userCall(http.MethodGet, "/app/v1/me", userToken, "")
-		var profile domain.CharacterProfile
-		if status != http.StatusOK || json.Unmarshal(data, &profile) != nil || profile.HeroLevel != want {
-			t.Fatalf("want hero level %d: %d %s", want, status, data)
-		}
+	if status, data := userCall(http.MethodGet, "/app/v1/me", userToken, ""); status != http.StatusOK || !strings.Contains(string(data), `"id"`) {
+		t.Fatalf("me: %d %s", status, data)
 	}
 
 	status, body = userCall(http.MethodGet, "/app/v1/providers", userToken, "")
@@ -1108,7 +1055,6 @@ func testContributions(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 	if status != http.StatusBadRequest || !strings.Contains(string(body), "key check failed") {
 		t.Fatalf("bad key: status %d, body %s", status, body)
 	}
-	checkLevel(1)
 
 	status, body = userCall(http.MethodPost, "/app/v1/upstream-keys", userToken,
 		fmt.Sprintf(`{"provider_id":%q,"api_key":"good-key","label":"my groq","email":" user@example.com "}`, provider.ID))
@@ -1155,7 +1101,6 @@ func testContributions(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 		fmt.Sprintf(`{"provider_id":%q,"api_key":"good-key","label":"dup","email":"user@example.com"}`, provider.ID)); status != http.StatusConflict {
 		t.Fatalf("duplicate key: status %d", status)
 	}
-	checkLevel(2)
 
 	entitlement := func() domain.Entitlement {
 		status, body := userCall(http.MethodGet, "/app/v1/entitlement", userToken, "")
@@ -1216,7 +1161,6 @@ func testContributions(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 	if e := entitlement(); !e.Unlimited || e.Rank != domain.RankPremium {
 		t.Fatalf("premium entitlement = %+v", e)
 	}
-	checkLevel(2)
 	proxyURL, shutdown = newProxyServer(t, dbPool, box)
 	if status, body := proxyCall(t, proxyURL, http.MethodPost, "/openai/groq/chat/completions", clientKey.Key, `{"messages":[]}`); status != http.StatusOK {
 		t.Fatalf("premium request: status %d, body %s", status, body)
@@ -1252,12 +1196,10 @@ func testContributions(t *testing.T, dbPool *pgxpool.Pool, box *secrets.Box) {
 	if pstatus != http.StatusTooManyRequests || !strings.Contains(pbody, "no contributed keys") {
 		t.Fatalf("no keys: status %d, body %s", pstatus, pbody)
 	}
-	checkLevel(2)
 	if status, body := userCall(http.MethodPost, "/app/v1/upstream-keys", userToken,
 		fmt.Sprintf(`{"provider_id":%q,"api_key":"good-key","email":"user@example.com"}`, provider.ID)); status != http.StatusCreated {
 		t.Fatalf("resubmit: %d %s", status, body)
 	}
-	checkLevel(2)
 	if _, err := dbPool.Exec(context.Background(), `UPDATE upstream_keys SET contributor_email = NULL WHERE owner_user_id = $1`, login.User.ID); err != nil {
 		t.Fatal(err)
 	}

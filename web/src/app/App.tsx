@@ -3,24 +3,20 @@ import { ArrowLeft, ArrowRight, ChevronRight, LogOut, Menu, PanelLeft, Plus, Set
 import { Contribution, MyAPI } from "./AccountPanels";
 import Agent from "./Agent";
 import Files from "./Files";
-import { themes, type Theme } from "./landscape";
-import { equipment, starter } from "./hero";
-import { Avatar, HeroContext } from "./HeroState";
-import HeroEditor from "./HeroEditor";
+import { Avatar } from "./Mascot";
 import { Announcements } from "./Announcements";
 import Pixel from "./Pixel";
 import { Login, useSession } from "./Session";
 import { useChats, type Conversation } from "./useChats";
-import { Clock, Modal, ThemeMenu } from "./Windows";
+import { Clock, Modal } from "./Windows";
 
 const sections = {
 	chat: { icon: "chat", title: "Новый чат" },
 	files: { icon: "folder", title: "Мои файлы" },
-	hero: { icon: "sword", title: "Персонаж" },
 	pool: { icon: "key", title: "Пул ключей" },
 	api: { icon: "terminal", title: "Мой API" },
 } as const;
-const pages = ["files", "hero", "pool", "api"] as const;
+const pages = ["files", "pool", "api"] as const;
 type Page = keyof typeof sections;
 const compact = matchMedia("(max-width: 800px)");
 
@@ -40,10 +36,6 @@ export default function App() {
 	const [deleting, setDeleting] = useState<Conversation | null>(null);
 	const [deletion, setDeletion] = useState<"idle" | "pending" | "error">("idle");
 	const [search, setSearch] = useState("");
-	const [theme, setTheme] = useState<Theme>(() => {
-		const saved = localStorage.getItem("randamu:world") as Theme;
-		return Object.hasOwn(themes, saved) ? saved : "dusk";
-	});
 	const [still, setStill] = useState(() => localStorage.getItem("randamu:still") === "true");
 	const [sendOnEnter, setSendOnEnter] = useState(() => localStorage.getItem("randamu:enter") !== "false");
 	const [editorKey, setEditorKey] = useState(0);
@@ -66,10 +58,9 @@ export default function App() {
 		if (drawer) closeDrawer.current?.focus();
 	}, [drawer]);
 	useEffect(() => {
-		localStorage.setItem("randamu:world", theme);
 		localStorage.setItem("randamu:still", String(still));
 		localStorage.setItem("randamu:enter", String(sendOnEnter));
-	}, [theme, still, sendOnEnter]);
+	}, [still, sendOnEnter]);
 
 	function go(next: Page) {
 		setPage(next);
@@ -137,18 +128,11 @@ export default function App() {
 	const rank = ent?.rank === "user" ? "Участник" : ent?.rank;
 	const name = account?.user.name || "Аккаунт";
 
-	const level = account?.user.hero_level ?? 1;
-	const saved = account ? account.user.character : session.guestHero;
-	const game = account?.game;
-	const gear = game ? equipment.map((item, index) => ({...item, ...game.gear[index]})) : equipment;
-	return <HeroContext.Provider value={{
-		hero: {...(saved ?? session.guestHero ?? starter), cosmetic: game?.cosmetic}, gear, level, created: !!saved, open: () => go("hero"),
-	}}>
-	<div className={`desktop${still ? " still" : ""}${game?.winter ? " winter" : ""}`} data-world={theme}>
+	return <div className={`desktop${still ? " still" : ""}`}>
 		{drawer && <button className="shade" aria-label="Закрыть меню" tabIndex={-1} onClick={() => setDrawer(false)} />}
 		{sidebar && <aside className="sidebar" aria-label="Боковое меню">
 			<div className="brand-row">
-				<button className="brand" onClick={() => go("chat")}><Pixel name="sword" size={31} />randamu</button>
+				<button className="brand" onClick={() => go("chat")}><Pixel name="star" size={22} />randamu</button>
 				{mobile && <button ref={closeDrawer} className="icon-button" aria-label="Свернуть меню" onClick={() => setDrawer(false)}><X size={20} /></button>}
 			</div>
 			<button className="new-chat primary" disabled={sending} onClick={() => openThread("")}><Plus size={19} />Новый чат<kbd className="desktop-only">Alt N</kbd></button>
@@ -156,7 +140,6 @@ export default function App() {
 				<button className="item" onClick={openSearch}><Pixel name="search" />Поиск чатов<kbd className="desktop-only">Ctrl K</kbd></button>
 				{pages.map(key => <button key={key} className={`item${key === page ? " current" : ""}`} aria-current={page === key ? "page" : undefined} onClick={() => go(key)}>
 					<Pixel name={sections[key].icon} />{sections[key].title}
-					{key === "hero" && <span className="count">Ур. {level}</span>}
 					{key === "files" && chats.files.length > 0 && <span className="count">{chats.files.length}</span>}
 				</button>)}
 			</nav>
@@ -197,21 +180,16 @@ export default function App() {
 					? <span className="topbar-title mobile-brand">randamu</span>
 					: <span className="topbar-title truncate" title={title}>{title}</span>}
 				{page === "chat" && thread.id && <button className="icon-button" aria-label="Начать новый диалог" disabled={sending} onClick={() => openThread("")}><Plus size={19} /></button>}
-				<ThemeMenu theme={theme} choose={setTheme} />
 				{mobile && page === "chat" && !thread.id && <button className="portrait mobile-account" aria-label={account ? "Профиль" : "Войти через Telegram"} onClick={() => account ? setModal("profile") : setShowLogin(true)}>
 					<Avatar size={28} />
 				</button>}
 				<span className="bar-line" /><Clock />
 			</header>
 			{account && <Announcements key={account.user.id} />}
-			<Agent key={editorKey} visible={page === "chat"} theme={theme} editor={editor} thread={thread} model={chats.model}
+			<Agent key={editorKey} visible={page === "chat"} editor={editor} thread={thread} model={chats.model}
 				files={chats.files} openFiles={() => go("files")} enter={sendOnEnter} locked={!!account && !allowed}
 				unlock={allowed ? undefined : requireAccess} reload={() => void chats.open(thread.id)} send={chats.send} stop={chats.stop} />
-			{page === "hero" && <div className="panel-scroll character-page">
-				<HeroEditor key={account?.user.id ?? "guest"} theme={theme} guest={!account}
-					save={session.saveHero} contribute={requireAccess} close={() => go("chat")} />
-			</div>}
-			{(page === "files" && !allowed || page !== "chat" && page !== "hero" && !account) && <div className="panel-scroll">
+			{(page === "files" && !allowed || page !== "chat" && !account) && <div className="panel-scroll">
 				<Access page={page} authenticated={!!account} proceed={requireAccess} />
 			</div>}
 			{accountProps && <>
@@ -236,7 +214,7 @@ export default function App() {
 			<div className="dialog-body">
 				{modal === "settings" && <>
 					<h2>Настройки</h2>
-					<label className="preference"><input type="checkbox" checked={!still} onChange={() => setStill(!still)} />Анимация сцены и маскота</label>
+					<label className="preference"><input type="checkbox" checked={!still} onChange={() => setStill(!still)} />Анимация маскота</label>
 					<label className="preference"><input type="checkbox" checked={sendOnEnter} onChange={() => setSendOnEnter(!sendOnEnter)} />Отправлять по Enter</label>
 					<div className="shortcuts">
 						<span>Новый чат <kbd>Alt + N</kbd></span><span>Поиск чатов <kbd>Ctrl + K</kbd></span><span>Перейти к вводу <kbd>/</kbd></span>
@@ -247,7 +225,6 @@ export default function App() {
 				{modal === "profile" && <>
 					<h2>Профиль</h2>
 					<div className="account-info"><Avatar size={48} /><div className="truncate">{name}<small>{rank}</small></div></div>
-					<button className="item" onClick={() => go("hero")}><Pixel name="sword" />Изменить героя</button>
 					<button className="secondary" onClick={() => { setModal(null); void session.login(); }}>Обновить вход</button>
 					<button className="item" onClick={() => { session.logout(); setEditorKey(key => key + 1); go("chat"); }}><LogOut size={18} />Выйти из аккаунта</button>
 				</>}
@@ -264,8 +241,7 @@ export default function App() {
 				</>}
 			</div>
 		</Modal>}
-	</div>
-	</HeroContext.Provider>;
+	</div>;
 }
 
 function Access({ page, authenticated, proceed }: { page: Page; authenticated: boolean; proceed: () => void }) {
@@ -278,7 +254,7 @@ function Access({ page, authenticated, proceed }: { page: Page; authenticated: b
 			<p>Один ключ <code>rnd_…</code> для Gemini и OpenAI-совместимых сервисов. Randamu распределяет запросы между ключами провайдера и следит за лимитами.</p>
 			<a href="https://api.randamu.crssr.ru">api.randamu.crssr.ru</a>
 			<pre>{`curl "https://api.randamu.crssr.ru/v1beta/models/$MODEL:generateContent" \\\n  -H "x-goog-api-key: $RANDAMU_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"contents":[{"parts":[{"text":"Привет"}]}]}'`}</pre>
-			<p>Для OpenAI SDK добавьте к базовому URL <code>/openai/&lt;provider&gt;</code> и передайте ключ в <code>Authorization: Bearer</code>.</p>
+			<p>Для OpenAI SDK добавьте к базовому URL <code>/openai/&lt;provider&gt;</code> и передайте ключ в <code>Authorization: Bearer ...</code></p>
 		</>}
 		<button className="primary" onClick={proceed}>{authenticated ? "Добавить ключ" : "Войти через Telegram"}<ArrowRight size={17} /></button>
 	</div>;

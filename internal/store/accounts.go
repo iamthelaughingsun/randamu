@@ -35,7 +35,6 @@ type AccountNote struct {
 
 type AccountProfile struct {
 	Account
-	domain.CharacterProfile
 	Keys          int           `json:"client_keys"`
 	Contributions int           `json:"contributions"`
 	Requests      int64         `json:"requests"`
@@ -87,12 +86,7 @@ func (s *Store) Account(ctx context.Context, id uuid.UUID) (Account, error) {
 
 func (s *Store) AccountProfile(ctx context.Context, a Account) (AccountProfile, error) {
 	p := AccountProfile{Account: a, Notes: []AccountNote{}}
-	var err error
-	p.CharacterProfile, err = s.GetCharacter(ctx, a.ID)
-	if err != nil {
-		return p, err
-	}
-	err = s.pool.QueryRow(ctx, `SELECT
+	err := s.pool.QueryRow(ctx, `SELECT
 		(SELECT count(*) FROM client_keys WHERE user_id=$1 AND revoked_at IS NULL),
 		(SELECT count(*) FROM upstream_keys WHERE owner_user_id=$1 AND status='active'),
 		count(*), count(*) FILTER (WHERE l.created_at >= `+utcDay+`), coalesce(sum(l.total_tokens),0),

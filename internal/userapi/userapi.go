@@ -19,8 +19,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -41,12 +39,9 @@ const (
 // Store is the persistence dependency of the user API.
 type Store interface {
 	ContentStore
-	GameStore
 	LoginTelegramUser(ctx context.Context, telegramID int64, name string, authDate int64) (domain.User, int64, error)
 	SessionUser(ctx context.Context, telegramID, version int64) (domain.User, error)
 	GetTelegramUser(ctx context.Context, telegramID int64) (domain.User, error)
-	GetCharacter(ctx context.Context, id uuid.UUID) (domain.CharacterProfile, error)
-	SaveCharacter(ctx context.Context, id uuid.UUID, hero domain.Character) (domain.CharacterProfile, error)
 	ListUserClientKeys(ctx context.Context, userID uuid.UUID) ([]domain.ClientKey, error)
 	GetUserClientKey(ctx context.Context, userID, id uuid.UUID) (domain.ClientKey, error)
 	CreateClientKey(ctx context.Context, userID uuid.UUID, name string, keyHash []byte,
@@ -99,13 +94,11 @@ func New(st Store, box *secrets.Box, adminToken, botToken string, log *slog.Logg
 		h.sessions = tgauth.NewSessions(adminToken)
 	}
 	h.registerContent()
-	h.registerGame()
 	h.mux.HandleFunc("POST /app/v1/auth/telegram", h.authTelegram)
 	h.mux.HandleFunc("POST /app/v1/auth/telegram-login", h.authTelegramLogin)
 	h.mux.HandleFunc("GET /app/v1/auth/config", h.authConfig)
 	h.mux.HandleFunc("GET /app/v1/bot/access", h.botAccess)
 	h.mux.HandleFunc("GET /app/v1/me", h.me)
-	h.mux.HandleFunc("PUT /app/v1/character", h.saveCharacter)
 	h.mux.HandleFunc("GET /app/v1/entitlement", h.entitlement)
 	h.mux.HandleFunc("GET /app/v1/providers", h.listProviders)
 	h.mux.HandleFunc("GET /app/v1/client-keys", h.listClientKeys)
@@ -336,48 +329,7 @@ func (h *Handler) botUsernameValue(ctx context.Context) string {
 
 func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
-	profile, err := h.store.GetCharacter(r.Context(), u.ID)
-	if err != nil {
-		h.log.Error("read character", "error", err)
-		httpapi.WriteError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	httpapi.WriteJSON(w, http.StatusOK, struct {
-		domain.User
-		domain.CharacterProfile
-	}{u, profile})
-}
-
-func (h *Handler) saveCharacter(w http.ResponseWriter, r *http.Request) {
-	var hero domain.Character
-	if err := httpapi.ReadJSON(w, r, &hero); err != nil {
-		httpapi.WriteError(w, http.StatusBadRequest, "invalid character")
-		return
-	}
-	hero.Name = strings.TrimSpace(hero.Name)
-	if hero.Name == "" || utf8.RuneCountInString(hero.Name) > 24 || strings.IndexFunc(hero.Name, unicode.IsControl) >= 0 {
-		httpapi.WriteError(w, http.StatusBadRequest, "invalid character name")
-		return
-	}
-	switch hero.Class {
-	case "knight", "mage", "ranger", "rogue":
-	default:
-		httpapi.WriteError(w, http.StatusBadRequest, "invalid character class")
-		return
-	}
-	if hero.Skin == nil || *hero.Skin >= 6 || hero.Hair == nil || *hero.Hair >= 6 ||
-		hero.HairColor == nil || *hero.HairColor >= 8 || hero.Outfit == nil || *hero.Outfit >= 8 ||
-		hero.Eyes == nil || *hero.Eyes >= 6 {
-		httpapi.WriteError(w, http.StatusBadRequest, "invalid appearance")
-		return
-	}
-	profile, err := h.store.SaveCharacter(r.Context(), userFrom(r).ID, hero)
-	if err != nil {
-		h.log.Error("save character", "error", err)
-		httpapi.WriteError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	httpapi.WriteJSON(w, http.StatusOK, profile)
+	httpapi.WriteJSON(w, http.StatusOK, u)
 }
 
 func (h *Handler) entitlement(w http.ResponseWriter, r *http.Request) {

@@ -1,7 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronDown, Clock3, X } from "lucide-react";
-import { themes, type Theme } from "./landscape";
-import Pixel from "./Pixel";
+import { ChevronDown, Clock3, X } from "lucide-react";
 
 export function Modal({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
 	const dialog = useRef<HTMLDialogElement>(null);
@@ -57,15 +55,6 @@ export function Menu({ name, label, trigger, children }: MenuProps) {
 		</button>
 		{open && <div className={`popover ${name}-list`} role="group" aria-label={label} onClick={() => { setOpen(false); button.current?.focus(); }}>{children}</div>}
 	</div>;
-}
-
-export function ThemeMenu({ theme, choose }: { theme: Theme; choose: (theme: Theme) => void }) {
-	return <Menu name="theme" label="Сменить тему" trigger={<><Pixel name="palette" size={18} />{themes[theme]}</>}>
-		{(Object.keys(themes) as Theme[]).map(id => <button key={id} type="button" className="item" onClick={() => choose(id)} aria-pressed={id === theme}>
-			<span className="swatches" data-world={id}><i/><i/><i/></span>{themes[id]}
-			{id === theme && <Check size={16} className="check" />}
-		</button>)}
-	</Menu>;
 }
 
 const timeFormat = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });

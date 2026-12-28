@@ -5,63 +5,12 @@
 	padding-bottom: env(safe-area-inset-bottom);
 }
 .welcome { overflow-y: auto; overflow-x: hidden; }
-.scene {
-	position: relative; flex-shrink: 0; isolation: isolate; overflow: hidden;
-	height: clamp(215px, 100dvh - 393px, min(51dvh, 590px));
-	container-type: size;
-}
-.scene { background-repeat: repeat-x; image-rendering: pixelated; }
-.winter .scene::before {
-	content: ""; position: absolute; inset: 0; pointer-events: none;
-	background: url("/assets/pixel/snow.png") repeat;
-	background-size: calc(64 * var(--px)) calc(64 * var(--px));
-	animation: snowfall 6s steps(64) infinite;
-}
-@keyframes snowfall { to { background-position: 0 calc(64 * var(--px)); } }
-.scene .hero-sprite { position: absolute; top: calc(var(--ground) - 42 * var(--px)); --hero-size: calc(48 * var(--px)); }
-@keyframes sparkle { 0%, 80%, 100% { opacity: 1; } 30% { opacity: .14; } }
-.camp {
-	position: absolute; inset: 0; width: 100%; height: 100%; text-align: center;
-	clip-path: inset(35% 0 0);
-}
-.camp > .hero-sprite { left: calc(var(--cx) - 44 * var(--px)); overflow: visible; }
-.fire-rim { animation: fire-rim .92s step-end infinite; }
-@keyframes fire-rim { 0%, 50% { opacity: .8; } 25%, 75% { opacity: .45; } 62% { opacity: 1; } }
-.camp-label {
-	position: absolute; bottom: 3cqh; left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center;
-	gap: 7px; color: var(--text); white-space: nowrap; padding: 4px 11px; border: 1px solid var(--line); border-radius: 4px;
-	background: var(--panel); font: 500 12px var(--mono); max-width: min(260px, 90vw);
-}
-.camp-label svg { color: var(--accent); }
-.camp:hover .camp-label { border-color: var(--accent); }
-.camp:focus-visible { outline: none; }
-.camp:focus-visible .camp-label { outline: 2px solid var(--accent); }
-.fire {
-	position: absolute; left: calc(var(--cx) + 8 * var(--px)); top: calc(var(--ground) - 29 * var(--px));
-	width: calc(32 * var(--px)); aspect-ratio: 1; pointer-events: none;
-}
-.flame-frame {
-	display: block; height: 100%; background: url(/assets/pixel/campfire.png) 0 0 / 400% 100% no-repeat;
-	animation: flame .46s steps(4) infinite;
-}
-.fire i { position: absolute; bottom: calc(15 * var(--px)); width: var(--px); height: var(--px); background: #ffe96b; opacity: 0; animation: ember 2s steps(6) infinite; }
-.fire i:nth-child(even) { animation-duration: 2.6s; background: #ff922b; }
-@keyframes flame { to { background-position-x: calc(400% / 3); } }
-@keyframes ember {
-	0% { opacity: 0; transform: translateY(0); }
-	20% { opacity: 1; transform: translateY(calc(-6 * var(--px))); }
-	55% { opacity: .9; transform: translate(calc(6 * var(--px)), calc(-18 * var(--px))); }
-	100% { opacity: 0; transform: translate(calc(12 * var(--px)), calc(-30 * var(--px))); }
-}
-@container (height < 310px) {
-	.camp-label { bottom: 1cqh; padding: 2px 6px; font-size: 10px; }
-}
-@container (height < 200px) {
-	.camp-label { display: none; }
-}
+.welcome-face { display: grid; place-items: center; padding-top: clamp(4px, 3dvh, 28px); }
+.welcome-face .mascot { width: clamp(140px, min(28dvh, 52vw), 260px); height: auto; animation: float 3.6s steps(4) infinite; filter: drop-shadow(0 8px 26px color-mix(in srgb, var(--accent) 22%, transparent)); }
+@keyframes float { 0%, 100% { translate: 0 -4px; } 50% { translate: 0 4px; } }
 .headline {
 	position: relative; text-align: center; font: 600 clamp(36px, 5.4dvh, 58px)/1.15 var(--pixel);
-	letter-spacing: -1.3px; margin: -1.15dvh 0 clamp(20px, 3.1dvh, 34px);
+	letter-spacing: -1.3px; margin: clamp(8px, 1.6dvh, 18px) 0 clamp(20px, 3.1dvh, 34px);
 }
 .headline span { display: inline-block; vertical-align: baseline; margin-left: .095em; width: .32em; height: .103em; background: var(--accent); animation: cursor 1.4s steps(1) infinite; }
 @keyframes cursor { 60% { opacity: .3; } }
@@ -167,7 +116,7 @@
 }
 @media (max-width: 800px) {
 	.agent { --gutter: 16px; }
-	.scene { height: clamp(175px, 100dvh - 383px, min(44dvh, 104vw)); }
+	.welcome-face .mascot { width: clamp(120px, min(26dvh, 44vw), 200px); }
 	.headline { font-size: clamp(32px, 8.8vw, 42px); margin: 0 0 24px; letter-spacing: -.8px; }
 	.agent-footer { display: none; }
 	.composer-wrap { margin-bottom: 18px; }
@@ -189,9 +138,9 @@
 	.suggestions button { padding: 9px 5px; gap: 6px; font-size: 12px; }
 }
 @media (max-height: 550px) {
-	.scene { height: 130px; }
+	.welcome-face .mascot { width: 104px; }
 	.headline { font-size: 28px; margin: 0 0 12px; }
-	.welcome:focus-within .scene, .welcome:focus-within .headline { display: none; }
+	.welcome:focus-within .welcome-face, .welcome:focus-within .headline { display: none; }
 	.welcome:focus-within .composer-wrap { margin-top: 14px; }
 	.agent-footer { display: none; }
 	.composer-wrap { margin-bottom: 12px; }

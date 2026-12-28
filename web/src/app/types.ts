@@ -1,8 +1,4 @@
-import type { Hero } from "./hero";
-
 export interface User {
-	character: Hero | null;
-	hero_level: number;
 	id: string;
 	email: string;
 	name: string;

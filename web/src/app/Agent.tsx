@@ -1,10 +1,8 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { ArrowDown, ArrowUp, Check, Paperclip, SlidersHorizontal, Square, X } from "lucide-react";
-import { Avatar } from "./HeroState";
+import { Avatar } from "./Mascot";
 import Pixel from "./Pixel";
-import Scene from "./Scene";
 import { Menu } from "./Windows";
-import type { Theme } from "./landscape";
 import type { AgentFile, Thread } from "./useChats";
 import "./chat.css";
 
@@ -24,7 +22,6 @@ const limit = 8000;
 
 interface AgentProps {
 	visible: boolean;
-	theme: Theme;
 	editor: RefObject<HTMLTextAreaElement | null>;
 	unlock?: () => void;
 	thread: Thread;
@@ -38,7 +35,7 @@ interface AgentProps {
 	stop: () => void;
 }
 
-export default function Agent({ visible, theme, editor, unlock, thread, model, files, openFiles, enter, locked, reload, send, stop }: AgentProps) {
+export default function Agent({ visible, editor, unlock, thread, model, files, openFiles, enter, locked, reload, send, stop }: AgentProps) {
 	const [draft, setDraft] = useState("");
 	const { messages, state, error } = thread;
 	const fresh = !messages.length && state === "ready";
@@ -114,7 +111,7 @@ export default function Agent({ visible, theme, editor, unlock, thread, model, f
 
 	return <div hidden={!visible} className={fresh ? "agent welcome" : "agent conversation"}>
 		{fresh ? <>
-			<Scene theme={theme} />
+			<div className="welcome-face"><Avatar size={240} face="happy" /></div>
 			<h1 className="headline">Чем займёмся?<span aria-hidden="true" /></h1>
 		</> : <div className="thread-scroll" ref={log} onScroll={e => {
 			const el = e.currentTarget;
@@ -131,8 +128,8 @@ export default function Agent({ visible, theme, editor, unlock, thread, model, f
 						</Suspense>
 					</article>
 				))}
-				{busy && <div className="byline waiting" role="status"><Avatar size={36} />Думаю…</div>}
-				{error && <div className="thread-error" role="alert"><Avatar size={32} />{error}
+				{busy && <div className="byline waiting" role="status"><Avatar size={36} face="sleepy" />Думаю…</div>}
+				{error && <div className="thread-error" role="alert"><Avatar size={32} face="annoyed" />{error}
 					<button className="secondary" onClick={state === "failed" ? reload : () => send(messages[messages.length-1].text)}>Повторить</button>
 				</div>}
 				{!busy && files.length > 0 && <button className="file-link" onClick={openFiles}><Pixel name="folder" />Мои файлы ({files.length})</button>}

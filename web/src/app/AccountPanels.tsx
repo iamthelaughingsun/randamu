@@ -4,7 +4,7 @@ import {
 	MessageSquare, Plus, RotateCw, Sparkles, Terminal, Trash2, Upload,
 } from "lucide-react";
 import { api, ApiError } from "./api";
-import { Avatar, Reward, useHero } from "./HeroState";
+import { Avatar } from "./Mascot";
 import { ProviderGuide } from "./ProviderGuide";
 import type { ClientKey, Entitlement, Provider, UpstreamKey } from "./types";
 import "./account.css";
@@ -145,7 +145,7 @@ function Quota({ entitlement }: Pick<AccountProps, "entitlement">) {
 	if (unlimited || !contributed_keys) {
 		return (
 			<section className="ac-card ac-intro">
-				<Avatar size={64} portrait={false} />
+				<Avatar size={64} />
 				<div>
 					<h3>{unlimited ? "Безлимитный доступ" : "Откройте чат и API"}</h3>
 					<p>{unlimited ? "У вас нет суточного лимита токенов. Вы можете поделиться ключом с сообществом." : `Добавьте ключ провайдера. ${share}`}</p>
@@ -177,8 +177,6 @@ export function Contribution({ entitlement, providers, upstreamKeys, reload, ope
 	const [providerId, setProviderId] = useState("");
 	const [addedId, setAddedId] = useState("");
 	const keyField = useRef<HTMLInputElement>(null);
-	const { level } = useHero();
-	const [previous, setPrevious] = useState(level);
 	const provider = providers.find(p => p.id === providerId);
 	const step = addedId ? 3 : provider ? 2 : 1;
 	const actions = useKeyActions(reload);
@@ -201,7 +199,6 @@ export function Contribution({ entitlement, providers, upstreamKeys, reload, ope
 				body: JSON.stringify({ provider_id: providerId, ...Object.fromEntries(fields) }),
 			});
 			setProviderId("");
-			setPrevious(level);
 			setAddedId(created.id);
 		});
 	}
@@ -271,7 +268,7 @@ export function Contribution({ entitlement, providers, upstreamKeys, reload, ope
 					)}
 					{step === 3 && (
 						<div className="ac-success">
-							<Reward previous={previous} />
+							<Avatar size={96} face="happy" />
 							<h3>Ключ добавлен в общий пул</h3>
 							<p>Спасибо за ваш вклад!</p>
 							<div className="ac-row">

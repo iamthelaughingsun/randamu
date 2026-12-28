@@ -78,23 +78,6 @@ func (s *Store) EnsureTelegramAdmin(ctx context.Context, telegramID int64) (doma
 	return u, mapError(err)
 }
 
-const characterColumns = `character_data,
-	1 + (SELECT count(*) FROM character_credits WHERE user_id = users.id)`
-
-func (s *Store) GetCharacter(ctx context.Context, id uuid.UUID) (domain.CharacterProfile, error) {
-	var profile domain.CharacterProfile
-	err := s.pool.QueryRow(ctx, `SELECT `+characterColumns+` FROM users WHERE id = $1`, id).
-		Scan(&profile.Character, &profile.HeroLevel)
-	return profile, mapError(err)
-}
-
-func (s *Store) SaveCharacter(ctx context.Context, id uuid.UUID, hero domain.Character) (domain.CharacterProfile, error) {
-	var profile domain.CharacterProfile
-	err := s.pool.QueryRow(ctx, `UPDATE users SET character_data = $2 WHERE id = $1 RETURNING `+characterColumns, id, hero).
-		Scan(&profile.Character, &profile.HeroLevel)
-	return profile, mapError(err)
-}
-
 // ListUsers returns all users ordered by creation time.
 func (s *Store) ListUsers(ctx context.Context) ([]domain.User, error) {
 	rows, err := s.pool.Query(ctx,

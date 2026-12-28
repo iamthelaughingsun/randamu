@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { api, setToken, token } from './api'
-import { LazyOverview, LazyAnalytics, LazyLive, LazyUsers, LazyPool, LazyProviders, LazyClientKeys, LazyAgentSettings, LazyGame, LazyContent, LazyAlerts, LazyStaff, LazyAudit } from '#components'
+import { LazyOverview, LazyAnalytics, LazyLive, LazyUsers, LazyPool, LazyProviders, LazyClientKeys, LazyAgentSettings, LazyContent, LazyAlerts, LazyStaff, LazyAudit } from '#components'
 
 interface Identity { role: string; telegram_id: number; permissions: string[] }
 interface Telegram { initData: string; ready(): void; expand(): void }
@@ -14,7 +14,6 @@ const pages = [
   ['providers', 'Провайдеры', 'i-lucide-network', 'Ресурсы', 'providers'],
   ['clients', 'Клиентские ключи', 'i-lucide-key-round', 'Ресурсы', 'client-keys'],
   ['agent', 'ИИ-агент', 'i-lucide-bot', 'Платформа', 'agent'],
-  ['game', 'Персонажи', 'i-lucide-cat', 'Платформа', 'game'],
   ['content', 'Гайды и новости', 'i-lucide-book-open', 'Платформа', 'content'],
   ['alerts', 'Уведомления', 'i-lucide-bell', 'Управление', 'alerts'],
   ['staff', 'Команда', 'i-lucide-shield-check', 'Управление', 'staff'],
@@ -22,7 +21,7 @@ const pages = [
 ] as const
 const views: Record<string, Component> = {
   overview: LazyOverview, analytics: LazyAnalytics, live: LazyLive, users: LazyUsers, pool: LazyPool,
-  providers: LazyProviders, clients: LazyClientKeys, agent: LazyAgentSettings, game: LazyGame,
+  providers: LazyProviders, clients: LazyClientKeys, agent: LazyAgentSettings,
   content: LazyContent, alerts: LazyAlerts, staff: LazyStaff, audit: LazyAudit,
 }
 const me = ref<Identity>()

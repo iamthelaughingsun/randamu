@@ -1,4 +1,4 @@
-export type IconName = "search" | "folder" | "key" | "terminal" | "chat" | "palette" | "slides" | "code" | "report" | "sheet" | "sword" | "bolt" | "star" | "history";
+export type IconName = "search" | "folder" | "key" | "terminal" | "chat" | "slides" | "code" | "report" | "sheet" | "bolt" | "star" | "history";
 
 export default function Pixel({ name, size = 20 }: { name: IconName; size?: number }) {
 	const src = `/assets/pixel/${name}.png`;

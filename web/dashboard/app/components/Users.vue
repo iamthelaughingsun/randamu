@@ -14,7 +14,6 @@ type Account = Limits & {
 type Profile = Account & {
   requests: number; requests_today: number; tokens: number; tokens_today: number; tokens_month: number
   client_keys: number; contributions: number; last_request: string | null
-  character: { name: string; class: string } | null; hero_level: number
   notes: { id: number; author: number; created_at: string; body: string }[]
 }
 type Agent = { conversations: number; turns: number; files: number; bytes: number }
@@ -244,7 +243,6 @@ onMounted(() => run(() => list()))
           <div><small>Токены · сегодня / месяц</small>{{ num(profile.tokens_today) }} / {{ num(profile.tokens_month) }}</div>
           <div><small>Всего токенов</small>{{ num(profile.tokens) }}</div>
           <div><small>Ключи · личные / в пуле</small>{{ profile.client_keys }} / {{ profile.contributions }}</div>
-          <div><small>Персонаж · уровень {{ profile.hero_level }}</small>{{ profile.character ? `${profile.character.name} · ${profile.character.class}` : 'Не создан' }}</div>
           <template v-if="admin && agent">
             <div><small>Диалоги / ходы</small>{{ num(agent.conversations) }} / {{ num(agent.turns) }}</div>
             <div><small>Файлы / объём</small>{{ num(agent.files) }} / {{ num(agent.bytes) }} Б</div>

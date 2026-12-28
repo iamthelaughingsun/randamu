@@ -2,11 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, clearToken, getToken, saveToken } from "./api";
 import { getTelegramWebApp } from "./telegram";
 import type { ClientKey, Entitlement, Provider, UpstreamKey, User } from "./types";
-import { Avatar } from "./HeroState";
-import { classes, type GameProfile, type Hero } from "./hero";
+import { Avatar } from "./Mascot";
 
 type Account = {
-	game: GameProfile;
 	user: User;
 	keys: ClientKey[];
 	entitlement: Entitlement;
@@ -47,12 +45,11 @@ export function useSession() {
 
 	const reload = useCallback(async () => {
 		const token = getToken();
-		const [user, keys, entitlement, providers, upstreamKeys, game] = await Promise.all([
+		const [user, keys, entitlement, providers, upstreamKeys] = await Promise.all([
 			api<User>("/me"), api<ClientKey[]>("/client-keys"), api<Entitlement>("/entitlement"),
 			api<Provider[]>("/providers"), api<UpstreamKey[]>("/upstream-keys"),
-			api<GameProfile>("/game"),
 		]);
-		if (token === getToken()) setAccount({ user, keys, entitlement, providers, upstreamKeys, game });
+		if (token === getToken()) setAccount({ user, keys, entitlement, providers, upstreamKeys });
 	}, []);
 
 	const refreshQuota = useCallback(async () => {
@@ -121,32 +118,7 @@ export function useSession() {
 		setError("");
 	}
 
-	const [guestHero, setGuestHero] = useState<Hero | null>(() => {
-		const raw = localStorage.getItem("randamu:guest-hero");
-		if (!raw) return null;
-		try {
-			const hero: Hero = JSON.parse(raw);
-			return typeof hero?.name === "string" && Object.hasOwn(classes, hero.class) ? hero : null;
-		} catch {
-			return null;
-		}
-	});
-
-	async function saveHero({ cosmetic: _cosmetic, ...hero }: Hero) {
-		if (!account) {
-			localStorage.setItem("randamu:guest-hero", JSON.stringify(hero));
-			setGuestHero(hero);
-			return;
-		}
-		const token = getToken();
-		const result = await api<Pick<User, "character" | "hero_level">>("/character", {
-			method: "PUT", body: JSON.stringify(hero),
-		});
-		if (token === getToken()) setAccount(old => old && old.user.id === account.user.id
-			? { ...old, user: { ...old.user, ...result } } : old);
-	}
-
-	return { account, busy, error, reload, refreshQuota, login, logout, showLogin, setShowLogin, guestHero, saveHero };
+	return { account, busy, error, reload, refreshQuota, login, logout, showLogin, setShowLogin };
 }
 
 interface LoginProps {
@@ -198,7 +170,7 @@ export function Login({ login, busy, error }: LoginProps) {
 	}, [busy, login, retry]);
 
 	return <div className="dialog-body login">
-		<Avatar size={80} portrait={false} />
+		<Avatar size={80} />
 		<h2>Вход в randamu</h2>
 		<p>Войдите через Telegram, чтобы отправлять сообщения, сохранять чаты и работать с файлами.</p>
 		{error && <p role="alert">{error}</p>}
